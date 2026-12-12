@@ -57,7 +57,6 @@ final class JournalStore: ObservableObject {
     func saveImageData(_ data: Data) -> String? {
         guard let image = UIImage(data: data),
               let jpeg = image.jpegData(compressionQuality: 0.88) else { return nil }
-
         let name = UUID().uuidString + ".jpg"
         do {
             try jpeg.write(to: folder.appendingPathComponent(name), options: .atomic)
@@ -82,7 +81,6 @@ final class JournalStore: ObservableObject {
 
     private func save() {
         guard !isLoading else { return }
-
         let state = SavedState(
             title: title,
             quote: quote,
@@ -94,18 +92,18 @@ final class JournalStore: ObservableObject {
     }
 
     private func load() {
+        defer { isLoading = false }
         guard let data = UserDefaults.standard.data(forKey: key),
               let state = try? JSONDecoder().decode(SavedState.self, from: data) else { return }
-
         isLoading = true
         title = state.title
         quote = state.quote
         backgroundName = state.backgroundName
         artworks = state.artworks
-        isLoading = false
     }
 }
-    struct MainView: View {
+
+struct MainView: View {
     @EnvironmentObject private var store: JournalStore
     @State private var selectedTab = 0
 
@@ -257,7 +255,8 @@ struct IHORView: View {
                     }
                     .onChange(of: selectedPhoto) { _, item in
                         Task {
-                            guard let data = try? await item?.loadTransferable(type: Data.self),
+                            guard let item,
+                                  let data = try? await item.loadTransferable(type: Data.self),
                                   let name = store.saveImageData(data) else { return }
                             store.backgroundName = name
                         }
@@ -272,6 +271,7 @@ struct IHORView: View {
         .padding(.top, 8)
     }
 }
+
 struct ArtworkEditorCard: View {
     @EnvironmentObject private var store: JournalStore
     @State var artwork: Artwork
@@ -312,7 +312,8 @@ struct ArtworkEditorCard: View {
                     .padding(12)
                     .onChange(of: selectedPhoto) { _, item in
                         Task {
-                            guard let data = try? await item?.loadTransferable(type: Data.self),
+                            guard let item,
+                                  let data = try? await item.loadTransferable(type: Data.self),
                                   let name = store.saveImageData(data) else { return }
                             artwork.imageName = name
                             onChange(artwork)
@@ -409,7 +410,7 @@ struct NAVIView: View {
                                         .lineLimit(2)
                                 }
                             }
-                            .listRowBackground(.ultraThinMaterial)
+                            .listRowBackground(Color.clear.background(.ultraThinMaterial))
                         }
                     }
                 }
@@ -423,24 +424,27 @@ struct NAVIView: View {
 
 extension Color {
     static func sampled(from image: UIImage) -> Color {
-        guard let cgImage = image.cgImage,
-              let data = cgImage.dataProvider?.data,
-              let bytes = CFDataGetBytePtr(data) else {
+        guard let cgImage = image.cgImage else {
             return Color(red: 0.12, green: 0.12, blue: 0.12)
         }
-
-        let x = cgImage.width / 2
-        let y = cgImage.height / 2
-        let offset = y * cgImage.bytesPerRow + x * 4
-
-        let r = Double(bytes[offset]) / 255
-        let g = Double(bytes[offset + 1]) / 255
-        let b = Double(bytes[offset + 2]) / 255
-
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return Color(red: 0.12, green: 0.12, blue: 0.12)
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         return Color(
-            red: r * 0.28,
-            green: g * 0.28,
-            blue: b * 0.28
+            red: Double(pixel[0]) / 255 * 0.28,
+            green: Double(pixel[1]) / 255 * 0.28,
+            blue: Double(pixel[2]) / 255 * 0.28
         )
     }
 }
