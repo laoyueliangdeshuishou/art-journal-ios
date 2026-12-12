@@ -4,9 +4,12 @@ import Photos
 import UIKit
 import CoreGraphics
 
-// MARK: - Screen constants
-private let sw = UIScreen.main.bounds.width
-private let sh = UIScreen.main.bounds.height
+// MARK: - Screen constants (read from the active window scene, not UIScreen.main)
+private var screenBounds: CGRect {
+    (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds ?? UIScreen.main.bounds
+}
+private var sw: CGFloat { screenBounds.width }
+private var sh: CGFloat { screenBounds.height }
 
 // MARK: - Date formatter (time to minute)
 private let minuteFmt: DateFormatter = {
@@ -54,11 +57,24 @@ final class JournalStore: ObservableObject {
     @Published var currentID: UUID? = nil   // session-only
     @Published var uiHidden = false         // session-only, not persisted
 
-    private let key = "artjournal-v3"
+    private let legacyKey = "artjournal-v3"
     private var loading = false
-    var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+    private var saveTask: Task<Void, Never>? = nil
+    private let imageCache = NSCache<NSString, UIImage>()
 
-    init() { load(); currentID = drafts.first?.id }
+    var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+    private var dataURL: URL { folder.appendingPathComponent("journal-data.json") }
+
+    init() {
+        imageCache.countLimit = 24
+        load()
+        currentID = drafts.first?.id
+        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.writeNow() }
+        }
+        // Clean up images nobody references any more (older than 60s so fresh imports are never touched)
+        cleanupOrphans()
+    }
 
     var currentPage: JournalPage {
         drafts.first(where: { $0.id == currentID }) ?? drafts[0]
@@ -66,12 +82,29 @@ final class JournalStore: ObservableObject {
 
     func uiImage(named n: String?) -> UIImage? {
         guard let n else { return nil }
-        return UIImage(contentsOfFile: folder.appendingPathComponent(n).path)
+        let key = n as NSString
+        if let hit = imageCache.object(forKey: key) { return hit }
+        guard let img = UIImage(contentsOfFile: folder.appendingPathComponent(n).path) else { return nil }
+        imageCache.setObject(img, forKey: key)
+        return img
     }
 
+    /// Downscales to a max long edge of 2000px, then stores as JPEG.
     func saveImageData(_ data: Data) -> String? {
-        guard let img = UIImage(data: data),
-              let jpeg = img.jpegData(compressionQuality: 0.88) else { return nil }
+        guard let original = UIImage(data: data) else { return nil }
+        let maxEdge: CGFloat = 2000
+        let longest = max(original.size.width, original.size.height)
+        var img = original
+        if longest > maxEdge {
+            let ratio = maxEdge / longest
+            let target = CGSize(width: original.size.width * ratio, height: original.size.height * ratio)
+            let fmt = UIGraphicsImageRendererFormat.default()
+            fmt.scale = 1
+            img = UIGraphicsImageRenderer(size: target, format: fmt).image { _ in
+                original.draw(in: CGRect(origin: .zero, size: target))
+            }
+        }
+        guard let jpeg = img.jpegData(compressionQuality: 0.85) else { return nil }
         let name = UUID().uuidString + ".jpg"
         try? jpeg.write(to: folder.appendingPathComponent(name), options: .atomic)
         return name
@@ -126,19 +159,68 @@ final class JournalStore: ObservableObject {
         }
     }
 
+    // MARK: Persistence (JSON file, debounced 0.5s)
+
     private func persist() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
+            self?.writeNow()
+            self?.cleanupOrphans()
+        }
+    }
+
+    func writeNow() {
+        saveTask?.cancel()
         let payload = PersistedStore(draft: drafts[0], savedPages: saved, history: Array(drafts.dropFirst()))
         guard let d = try? JSONEncoder().encode(payload) else { return }
-        UserDefaults.standard.set(d, forKey: key)
+        try? d.write(to: dataURL, options: .atomic)
     }
 
     private func load() {
-        defer { loading = false }
-        guard let d = UserDefaults.standard.data(forKey: key),
-              let s = try? JSONDecoder().decode(PersistedStore.self, from: d) else { return }
         loading = true
+        defer { loading = false }
+        var data = try? Data(contentsOf: dataURL)
+        var migrated = false
+        if data == nil, let legacy = UserDefaults.standard.data(forKey: legacyKey) {
+            data = legacy
+            migrated = true
+        }
+        guard let d = data,
+              let s = try? JSONDecoder().decode(PersistedStore.self, from: d) else { return }
         drafts = Array(([s.draft] + (s.history ?? [])).prefix(3))
         saved = s.savedPages
+        if migrated {
+            writeNow()
+            UserDefaults.standard.removeObject(forKey: legacyKey)
+        }
+    }
+
+    // MARK: Orphan image cleanup
+
+    private func referencedImageNames() -> Set<String> {
+        var names = Set<String>()
+        for p in drafts + saved {
+            if let b = p.backgroundImageName { names.insert(b) }
+            for e in p.entries { e.imageNames.forEach { names.insert($0) } }
+        }
+        return names
+    }
+
+    func cleanupOrphans() {
+        let used = referencedImageNames()
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let cutoff = Date().addingTimeInterval(-60)
+        for url in files where url.pathExtension.lowercased() == "jpg" {
+            let name = url.lastPathComponent
+            if used.contains(name) { continue }
+            let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
+            guard mod < cutoff else { continue }
+            try? fm.removeItem(at: url)
+            imageCache.removeObject(forKey: name as NSString)
+        }
     }
 }
 
@@ -379,7 +461,7 @@ struct PageContent: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
             let f = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
-            let h: CGFloat = (f.minY >= UIScreen.main.bounds.height) ? 0 : f.height
+            let h: CGFloat = (f.minY >= sh) ? 0 : f.height
             withAnimation(.easeInOut(duration: 0.25)) { kb = h }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
@@ -984,7 +1066,7 @@ struct PageCard: View {
     let onTap: () -> Void
     var onShare: () -> Void = {}
 
-    private let cardW = sw - 32
+    private var cardW: CGFloat { sw - 32 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
