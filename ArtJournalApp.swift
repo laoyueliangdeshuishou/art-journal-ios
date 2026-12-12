@@ -102,12 +102,17 @@ final class JournalStore: ObservableObject {
         return n.id
     }
 
-    /// Renders the page exactly as seen with the UI hidden (no date) and saves it to Photos.
-    func saveToAlbum(_ page: JournalPage, topFactor: CGFloat = 0.38, completion: @escaping (Bool) -> Void) {
+    /// Renders the page exactly as seen with the UI hidden (no date). Used by save-to-album and share.
+    func renderImage(_ page: JournalPage, topFactor: CGFloat) -> UIImage? {
         let renderer = ImageRenderer(content: ExportView(page: page, topFactor: topFactor).environmentObject(self))
         renderer.scale = UIScreen.main.scale
         renderer.proposedSize = ProposedViewSize(width: sw, height: nil)
-        guard let img = renderer.uiImage else { completion(false); return }
+        return renderer.uiImage
+    }
+
+    /// Renders the page exactly as seen with the UI hidden (no date) and saves it to Photos.
+    func saveToAlbum(_ page: JournalPage, topFactor: CGFloat = 0.38, completion: @escaping (Bool) -> Void) {
+        guard let img = renderImage(page, topFactor: topFactor) else { completion(false); return }
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
                 DispatchQueue.main.async { completion(false) }
@@ -171,67 +176,21 @@ extension View {
     }
 }
 
-// MARK: - Swipe-left-to-dismiss (UIKit pan on the window, not swallowed by ScrollView)
+// MARK: - Share sheet
 
-struct SwipeLeftToDismiss: UIViewRepresentable {
-    let onSwipe: () -> Void
+struct ShareItem: Identifiable {
+    let id = UUID()
+    let image: UIImage
+}
 
-    func makeCoordinator() -> Coordinator { Coordinator(onSwipe) }
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
 
-    func makeUIView(context: Context) -> HostView {
-        let v = HostView()
-        v.isUserInteractionEnabled = false
-        v.backgroundColor = .clear
-        v.coordinator = context.coordinator
-        return v
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
 
-    func updateUIView(_ uiView: HostView, context: Context) {
-        context.coordinator.onSwipe = onSwipe
-    }
-
-    final class HostView: UIView {
-        weak var coordinator: Coordinator?
-        private var pan: UIPanGestureRecognizer?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if let pan { pan.view?.removeGestureRecognizer(pan) }
-            pan = nil
-            guard let w = window, let c = coordinator else { return }
-            let p = UIPanGestureRecognizer(target: c, action: #selector(Coordinator.handle(_:)))
-            p.delegate = c
-            p.cancelsTouchesInView = false
-            p.delaysTouchesBegan = false
-            p.delaysTouchesEnded = false
-            w.addGestureRecognizer(p)
-            pan = p
-        }
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var onSwipe: () -> Void
-        init(_ onSwipe: @escaping () -> Void) { self.onSwipe = onSwipe }
-
-        @objc func handle(_ g: UIPanGestureRecognizer) {
-            guard g.state == .ended else { return }
-            let t = g.translation(in: g.view)
-            if t.x < -60 && abs(t.x) > abs(t.y) * 1.2 {
-                onSwipe()
-            }
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let p = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-            let v = p.velocity(in: p.view)
-            return v.x < 0 && abs(v.x) > abs(v.y) * 1.2
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            true
-        }
-    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 // MARK: - AdaptiveImageTile
@@ -888,16 +847,20 @@ enum NaviSortMode {
 struct NAVIView: View {
     @EnvironmentObject var store: JournalStore
     @State private var sortMode: NaviSortMode = .date
+    @State private var dateAscending = false   // false = 降序（新→旧），true = 升序（旧→新）
     @State private var selectedPage: JournalPage? = nil
+    @State private var shareItem: ShareItem? = nil
     @State private var safeTop: CGFloat = 50
 
     private var sortedPages: [JournalPage] {
         switch sortMode {
         case .date:
-            return store.saved
+            return store.saved.sorted {
+                dateAscending ? $0.savedAt < $1.savedAt : $0.savedAt > $1.savedAt
+            }
         case .favorites:
-            // Only starred pages
-            return store.saved.filter { $0.isFavorited }
+            // Only starred pages, newest first
+            return store.saved.filter { $0.isFavorited }.sorted { $0.savedAt > $1.savedAt }
         }
     }
 
@@ -917,7 +880,7 @@ struct NAVIView: View {
                         .frame(maxWidth: .infinity).padding(.top, 50)
                     } else {
                         ForEach(sortedPages) { page in
-                            PageCard(page: page) { selectedPage = page }
+                            PageCard(page: page, onTap: { selectedPage = page }, onShare: { sharePage(page) })
                         }
                     }
                     Color.clear.frame(height: 100)
@@ -950,28 +913,65 @@ struct NAVIView: View {
         .fullScreenCover(item: $selectedPage) { page in
             PageDetailView(pageID: page.id).environmentObject(store)
         }
+        .sheet(item: $shareItem) { item in
+            ActivityView(items: [item.image])
+        }
+    }
+
+    private func sharePage(_ page: JournalPage) {
+        if let img = store.renderImage(page, topFactor: 0.36) {
+            shareItem = ShareItem(image: img)
+        }
     }
 
     private var sortControl: some View {
         HStack(spacing: 0) {
-            sortBtn("日期", mode: .date)
-            sortBtn("收藏", mode: .favorites)
+            dateBtn
+            favBtn
         }
         .padding(3)
         .background(.white.opacity(0.08), in: Capsule())
     }
 
-    private func sortBtn(_ label: String, mode: NaviSortMode) -> some View {
-        Text(label)
+    // 日期：选中时再点一次切换 降序 / 升序
+    private var dateBtn: some View {
+        let on = sortMode == .date
+        return HStack(spacing: 3) {
+            Text("日期")
+                .font(.system(size: 11, weight: .semibold))
+            if on {
+                Image(systemName: dateAscending ? "arrow.up" : "arrow.down")
+                    .font(.system(size: 9, weight: .bold))
+            }
+        }
+        .foregroundStyle(on ? Color.black : Color.white.opacity(0.5))
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background {
+            if on { Capsule().fill(.white) }
+        }
+        .contentShape(Capsule())
+        .onTapGesture {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                if sortMode == .date {
+                    dateAscending.toggle()
+                } else {
+                    sortMode = .date
+                }
+            }
+        }
+    }
+
+    private var favBtn: some View {
+        Text("收藏")
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(sortMode == mode ? Color.black : Color.white.opacity(0.5))
+            .foregroundStyle(sortMode == .favorites ? Color.black : Color.white.opacity(0.5))
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background {
-                if sortMode == mode { Capsule().fill(.white) }
+                if sortMode == .favorites { Capsule().fill(.white) }
             }
             .contentShape(Capsule())
             .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.2)) { sortMode = mode }
+                withAnimation(.easeInOut(duration: 0.2)) { sortMode = .favorites }
             }
     }
 }
@@ -982,6 +982,7 @@ struct PageCard: View {
     @EnvironmentObject var store: JournalStore
     let page: JournalPage
     let onTap: () -> Void
+    var onShare: () -> Void = {}
 
     private let cardW = sw - 32
 
@@ -1038,6 +1039,12 @@ struct PageCard: View {
                 .font(.system(size: 10)).foregroundStyle(.white.opacity(0.2))
                 .padding(.leading, 12)
             Spacer()
+            Image(systemName: "square.and.arrow.up")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.45))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .onTapGesture { onShare() }
             Image(systemName: page.isFavorited ? "star.fill" : "star")
                 .font(.system(size: 15))
                 .foregroundStyle(page.isFavorited ? Color.yellow : Color.white.opacity(0.35))
@@ -1080,7 +1087,7 @@ struct PageCard: View {
     }
 }
 
-// MARK: - PageDetailView (editable, hide button, swipe-left anywhere to exit, save to album)
+// MARK: - PageDetailView (editable, hide button, exit button, save to album, share)
 
 struct PageDetailView: View {
     @EnvironmentObject var store: JournalStore
@@ -1092,6 +1099,7 @@ struct PageDetailView: View {
     @State private var safeTop: CGFloat = 50
     @State private var showToast = false
     @State private var toastText = ""
+    @State private var shareItem: ShareItem? = nil
 
     private var page: JournalPage? { store.saved.first { $0.id == pageID } }
 
@@ -1167,14 +1175,10 @@ struct PageDetailView: View {
         }
         .ignoresSafeArea()
         .background(Color.black)
-        .background(
-            // 屏幕任意位置向左滑退出（UIKit 手势，不会被滚动视图吃掉）
-            SwipeLeftToDismiss {
-                dismissKeyboard()
-                dismiss()
-            }
-        )
         .preferredColorScheme(.dark)
+        .sheet(item: $shareItem) { item in
+            ActivityView(items: [item.image])
+        }
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
                 .windows.first?.safeAreaInsets
@@ -1195,25 +1199,48 @@ struct PageDetailView: View {
         }
     }
 
+    private func circleIcon(_ name: String, dim: Bool = false) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 12, weight: .medium))
+            .padding(9)
+            .background(.ultraThinMaterial, in: Circle())
+            .foregroundStyle(dim ? Color.white.opacity(0.6) : Color.white)
+    }
+
     private func topBar(w: CGFloat) -> some View {
         HStack(alignment: .top) {
-            if editing {
-                PhotosPicker(selection: $bgPick, matching: .images) {
-                    Label("换背景", systemImage: "photo.badge.plus")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
+            VStack(alignment: .leading, spacing: 8) {
+                // 退出按钮
+                Button {
+                    dismissKeyboard()
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(9)
+                        .background(.ultraThinMaterial, in: Circle())
                         .foregroundStyle(.white)
                 }
-                .onChange(of: bgPick) { _, item in
-                    Task {
-                        guard let item,
-                              let data = try? await item.loadTransferable(type: Data.self),
-                              let name = store.saveImageData(data) else { return }
-                        var p = pageBinding.wrappedValue
-                        p.backgroundImageName = name
-                        pageBinding.wrappedValue = p
-                        bgPick = nil
+                .buttonStyle(.plain)
+
+                if editing {
+                    PhotosPicker(selection: $bgPick, matching: .images) {
+                        Label("换背景", systemImage: "photo.badge.plus")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .onChange(of: bgPick) { _, item in
+                        Task {
+                            guard let item,
+                                  let data = try? await item.loadTransferable(type: Data.self),
+                                  let name = store.saveImageData(data) else { return }
+                            var p = pageBinding.wrappedValue
+                            p.backgroundImageName = name
+                            pageBinding.wrappedValue = p
+                            bgPick = nil
+                        }
                     }
                 }
             }
@@ -1224,13 +1251,7 @@ struct PageDetailView: View {
                     dismissKeyboard()
                     editing = false
                     withAnimation(.easeInOut(duration: 0.25)) { hidden = true }
-                } label: {
-                    Image(systemName: "eye.slash")
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(9)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .foregroundStyle(Color.white.opacity(0.6))
-                }
+                } label: { circleIcon("eye.slash", dim: true) }
                 .buttonStyle(.plain)
 
                 // 保存到相册（与隐藏UI后的画面一致，不含时间）
@@ -1240,13 +1261,18 @@ struct PageDetailView: View {
                     store.saveToAlbum(p, topFactor: 0.36) { ok in
                         toast(ok ? "已保存到相册 ✓" : "保存失败，请允许添加照片权限")
                     }
-                } label: {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(9)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .foregroundStyle(.white)
-                }
+                } label: { circleIcon("square.and.arrow.down") }
+                .buttonStyle(.plain)
+
+                // 分享（分享的图片与保存到相册的一致）
+                Button {
+                    dismissKeyboard()
+                    guard let p = page, let img = store.renderImage(p, topFactor: 0.36) else {
+                        toast("生成分享图片失败")
+                        return
+                    }
+                    shareItem = ShareItem(image: img)
+                } label: { circleIcon("square.and.arrow.up") }
                 .buttonStyle(.plain)
 
                 if editing {
