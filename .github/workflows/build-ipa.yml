@@ -23,23 +23,28 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build
+      - name: Archive (ad-hoc signed)
         run: |
-          xcodebuild \
+          xcodebuild archive \
             -project ArtJournal.xcodeproj \
             -scheme ArtJournal \
             -configuration Release \
             -sdk iphoneos \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            -destination 'generic/platform=iOS' \
+            -archivePath ArtJournal.xcarchive \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=YES \
+            CODE_SIGNING_ALLOWED=YES \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            PROVISIONING_PROFILE="" \
+            SKIP_INSTALL=NO
 
       - name: Package IPA
         run: |
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/ArtJournal.app Payload/
-          zip -qr ArtJournal.ipa Payload
+          cp -R ArtJournal.xcarchive/Products/Applications/ArtJournal.app Payload/
+          zip -r ArtJournal.ipa Payload
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
