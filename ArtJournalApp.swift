@@ -104,6 +104,7 @@ final class JournalStore: ObservableObject {
         artworks = state.artworks
         isLoading = false
     }
+}
     struct MainView: View {
     @EnvironmentObject private var store: JournalStore
     @State private var selectedTab = 0
