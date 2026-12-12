@@ -171,6 +171,69 @@ extension View {
     }
 }
 
+// MARK: - Swipe-left-to-dismiss (UIKit pan on the window, not swallowed by ScrollView)
+
+struct SwipeLeftToDismiss: UIViewRepresentable {
+    let onSwipe: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onSwipe) }
+
+    func makeUIView(context: Context) -> HostView {
+        let v = HostView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        v.coordinator = context.coordinator
+        return v
+    }
+
+    func updateUIView(_ uiView: HostView, context: Context) {
+        context.coordinator.onSwipe = onSwipe
+    }
+
+    final class HostView: UIView {
+        weak var coordinator: Coordinator?
+        private var pan: UIPanGestureRecognizer?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let pan { pan.view?.removeGestureRecognizer(pan) }
+            pan = nil
+            guard let w = window, let c = coordinator else { return }
+            let p = UIPanGestureRecognizer(target: c, action: #selector(Coordinator.handle(_:)))
+            p.delegate = c
+            p.cancelsTouchesInView = false
+            p.delaysTouchesBegan = false
+            p.delaysTouchesEnded = false
+            w.addGestureRecognizer(p)
+            pan = p
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onSwipe: () -> Void
+        init(_ onSwipe: @escaping () -> Void) { self.onSwipe = onSwipe }
+
+        @objc func handle(_ g: UIPanGestureRecognizer) {
+            guard g.state == .ended else { return }
+            let t = g.translation(in: g.view)
+            if t.x < -60 && abs(t.x) > abs(t.y) * 1.2 {
+                onSwipe()
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let p = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            let v = p.velocity(in: p.view)
+            return v.x < 0 && abs(v.x) > abs(v.y) * 1.2
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+}
+
 // MARK: - AdaptiveImageTile
 
 struct AdaptiveImageTile: View {
@@ -383,19 +446,21 @@ struct PageContent: View {
         .padding(.horizontal, 20).padding(.bottom, 22)
     }
 
+    // 竖线用 overlay 贴合文字高度，避免在导出渲染时被拉长
     private var openingQuoteSection: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Rectangle().fill(.white.opacity(0.3)).frame(width: 2).padding(.vertical, 2)
-            Group {
-                if editing {
-                    TextField("引言", text: $page.openingQuote, axis: .vertical)
-                        .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85)).tint(.white)
-                } else {
-                    Text(page.openingQuote)
-                        .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85))
-                }
+        Group {
+            if editing {
+                TextField("引言", text: $page.openingQuote, axis: .vertical)
+                    .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85)).tint(.white)
+            } else {
+                Text(page.openingQuote)
+                    .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 14)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(.white.opacity(0.3)).frame(width: 2)
         }
         .padding(.horizontal, 20).padding(.top, 20)
     }
@@ -410,6 +475,7 @@ struct ExportView: View {
 
     var body: some View {
         PageContent(page: .constant(page), editing: false, width: sw, topInset: sh * topFactor, showDate: false)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(width: sw, alignment: .topLeading)
             .frame(minHeight: sh, alignment: .top)
             .background(alignment: .top) {
@@ -771,19 +837,21 @@ struct EntryBlock: View {
             }
 
             if !e.quote.isEmpty || editing {
-                HStack(alignment: .top, spacing: 12) {
-                    Rectangle().fill(.white.opacity(0.3)).frame(width: 2).padding(.vertical, 2)
-                    Group {
-                        if editing {
-                            TextField("条目引言", text: field(\.quote), axis: .vertical)
-                                .focused($quoteFocused)
-                                .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85)).tint(.white)
-                        } else {
-                            Text(e.quote)
-                                .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85))
-                        }
+                // 竖线用 overlay 贴合文字高度，避免在导出渲染时被拉长
+                Group {
+                    if editing {
+                        TextField("条目引言", text: field(\.quote), axis: .vertical)
+                            .focused($quoteFocused)
+                            .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85)).tint(.white)
+                    } else {
+                        Text(e.quote)
+                            .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 14)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(.white.opacity(0.3)).frame(width: 2)
                 }
                 .padding(.horizontal, 20)
             }
@@ -1074,18 +1142,6 @@ struct PageDetailView: View {
                         if hidden { withAnimation(.easeInOut(duration: 0.25)) { hidden = false } }
                     }
                 )
-                // 屏幕任意位置向左滑退出（挂在滚动区域上，不会被滚动视图吃掉）
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 20, coordinateSpace: .global)
-                        .onEnded { v in
-                            let dx = v.translation.width
-                            let dy = v.translation.height
-                            if dx < -60 && abs(dx) > abs(dy) * 1.2 {
-                                dismissKeyboard()
-                                dismiss()
-                            }
-                        }
-                )
 
                 if !hidden {
                     topBar(w: w)
@@ -1111,6 +1167,13 @@ struct PageDetailView: View {
         }
         .ignoresSafeArea()
         .background(Color.black)
+        .background(
+            // 屏幕任意位置向左滑退出（UIKit 手势，不会被滚动视图吃掉）
+            SwipeLeftToDismiss {
+                dismissKeyboard()
+                dismiss()
+            }
+        )
         .preferredColorScheme(.dark)
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
