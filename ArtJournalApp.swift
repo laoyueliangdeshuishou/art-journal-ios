@@ -14,6 +14,10 @@ private let minuteFmt: DateFormatter = {
     return f
 }()
 
+private func dismissKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
 // MARK: - Models
 
 struct ArtworkEntry: Identifiable, Codable {
@@ -36,6 +40,7 @@ struct JournalPage: Identifiable, Codable {
 private struct PersistedStore: Codable {
     var draft: JournalPage
     var savedPages: [JournalPage]
+    var history: [JournalPage]? = nil
 }
 
 // MARK: - Store
@@ -44,6 +49,7 @@ private struct PersistedStore: Codable {
 final class JournalStore: ObservableObject {
     @Published var draft = JournalPage() { didSet { guard !loading else { return }; persist() } }
     @Published var saved: [JournalPage] = [] { didSet { guard !loading else { return }; persist() } }
+    @Published var history: [JournalPage] = [] { didSet { guard !loading else { return }; persist() } }
     @Published var uiHidden = false   // session-only, not persisted
 
     private let key = "artjournal-v3"
@@ -78,8 +84,36 @@ final class JournalStore: ObservableObject {
         }
     }
 
+    // MARK: Draft history (keeps the last 3 creations)
+
+    private func isBlank(_ p: JournalPage) -> Bool {
+        let d = JournalPage()
+        return p.entries.isEmpty && p.backgroundImageName == nil
+            && p.title == d.title && p.openingQuote == d.openingQuote
+    }
+
+    private func archiveDraft() {
+        guard !isBlank(draft) else { return }
+        var p = draft; p.savedAt = Date()
+        history.removeAll { $0.id == p.id }
+        history.insert(p, at: 0)
+        if history.count > 3 { history = Array(history.prefix(3)) }
+    }
+
+    func startNewDraft() {
+        archiveDraft()
+        draft = JournalPage()
+    }
+
+    func restoreFromHistory(id: UUID) {
+        guard let i = history.firstIndex(where: { $0.id == id }) else { return }
+        let target = history.remove(at: i)
+        archiveDraft()
+        draft = target
+    }
+
     private func persist() {
-        guard let d = try? JSONEncoder().encode(PersistedStore(draft: draft, savedPages: saved)) else { return }
+        guard let d = try? JSONEncoder().encode(PersistedStore(draft: draft, savedPages: saved, history: history)) else { return }
         UserDefaults.standard.set(d, forKey: key)
     }
 
@@ -87,7 +121,7 @@ final class JournalStore: ObservableObject {
         defer { loading = false }
         guard let d = UserDefaults.standard.data(forKey: key),
               let s = try? JSONDecoder().decode(PersistedStore.self, from: d) else { return }
-        loading = true; draft = s.draft; saved = s.savedPages
+        loading = true; draft = s.draft; saved = s.savedPages; history = s.history ?? []
     }
 }
 
@@ -98,6 +132,30 @@ struct ArtJournalApp: App {
     @StateObject private var store = JournalStore()
     var body: some Scene {
         WindowGroup { MainView().environmentObject(store) }
+    }
+}
+
+// MARK: - Liquid glass helper
+
+extension View {
+    @ViewBuilder
+    func glassCapsule() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            self.fallbackGlass()
+        }
+        #else
+        self.fallbackGlass()
+        #endif
+    }
+
+    func fallbackGlass() -> some View {
+        self
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.6))
+            .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
     }
 }
 
@@ -146,7 +204,7 @@ struct FixedImageStrip: View {
                     AdaptiveImageTile(imageName: name, height: stripHeight, width: tileW(total: display.count))
                 }
             }
-            .frame(height: stripHeight)
+            .frame(width: containerWidth, height: stripHeight, alignment: .leading)
         }
     }
 }
@@ -158,37 +216,44 @@ struct MainView: View {
     @State private var tab = 0
     @State private var keyboardUp = false
     @State private var safeBottom: CGFloat = 34
+    @Namespace private var pill
 
     var body: some View {
         ZStack(alignment: .bottom) {
             ambientColor.ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.4), value: store.draft.backgroundImageName)
 
-            Group {
-                if tab == 0 {
-                    IHORView()
-                } else {
-                    NAVIView()
-                        .onAppear { store.uiHidden = false }
-                }
+            // Both tabs stay alive; switching only cross-fades (no rebuild, no state loss)
+            ZStack {
+                IHORView()
+                    .opacity(tab == 0 ? 1 : 0)
+                    .allowsHitTesting(tab == 0)
+                NAVIView()
+                    .opacity(tab == 1 ? 1 : 0)
+                    .allowsHitTesting(tab == 1)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
+            .animation(.easeInOut(duration: 0.3), value: tab)
 
-            // Tab bar hides with keyboard or when UI is hidden
             if !keyboardUp && !store.uiHidden {
                 tabBar
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
+        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: keyboardUp)
+        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: store.uiHidden)
         .preferredColorScheme(.dark)
+        .onChange(of: tab) { _, t in
+            if t == 1 { store.uiHidden = false }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            withAnimation(.easeIn(duration: 0.2)) { keyboardUp = true }
+            keyboardUp = true
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.25)) { keyboardUp = false }
+            keyboardUp = false
         }
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
@@ -209,25 +274,103 @@ struct MainView: View {
             tabBtn("IHOR", 0)
             tabBtn("NAVI", 1)
         }
-        .frame(height: 34)
-        .background(.black.opacity(0.55), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.1)))
-        .padding(.horizontal, 100)
-        .padding(.bottom, max(safeBottom + 4, 24))
+        .padding(4)
+        .frame(width: 200, height: 48)
+        .glassCapsule()
+        .padding(.bottom, max(safeBottom, 20) + 2)
     }
 
     private func tabBtn(_ label: String, _ idx: Int) -> some View {
-        Button { tab = idx } label: {
-            Text(label)
-                .font(.system(size: 10, weight: .bold, design: .rounded))
-                .tracking(2)
-                .foregroundStyle(tab == idx ? .white : .white.opacity(0.3))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background {
-                    if tab == idx { Capsule().fill(.white.opacity(0.14)).padding(2) }
+        Text(label)
+            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .tracking(2)
+            .foregroundStyle(tab == idx ? Color.white : Color.white.opacity(0.45))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                if tab == idx {
+                    Capsule()
+                        .fill(Color.white.opacity(0.22))
+                        .matchedGeometryEffect(id: "tabPill", in: pill)
                 }
+            }
+            .contentShape(Capsule())
+            .onTapGesture {
+                guard tab != idx else { return }
+                UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) { tab = idx }
+            }
+    }
+}
+
+// MARK: - PageContent (shared by IHOR and NAVI detail)
+
+struct PageContent: View {
+    @Binding var page: JournalPage
+    let editing: Bool
+    let width: CGFloat
+    let topInset: CGFloat
+    var showDate: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            titleSection
+            openingQuoteSection
+            ForEach(page.entries) { entry in
+                EntryBlock(page: $page, entryID: entry.id, editing: editing, width: width)
+            }
+            if editing {
+                Button {
+                    page.entries.append(ArtworkEntry())
+                } label: {
+                    Label("新增条目", systemImage: "plus.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.45))
+                        .padding(.horizontal, 20).padding(.top, 20)
+                }
+            }
+            if showDate {
+                Text(minuteFmt.string(from: page.savedAt))
+                    .font(.caption2).foregroundStyle(.white.opacity(0.25))
+                    .padding(.horizontal, 20).padding(.top, 24)
+            }
+            Color.clear.frame(height: 100)
         }
-        .buttonStyle(.plain)
+        .frame(width: width, alignment: .leading)
+    }
+
+    private var titleSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Color.clear.frame(height: topInset)
+            Group {
+                if editing {
+                    TextField("标题", text: $page.title, axis: .vertical)
+                        .font(.system(size: 30, weight: .bold)).foregroundStyle(.white).tint(.white)
+                } else {
+                    Text(page.title)
+                        .font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
+                }
+            }
+            Text("•").font(.title2).foregroundStyle(.white.opacity(0.45))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20).padding(.bottom, 22)
+    }
+
+    private var openingQuoteSection: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Rectangle().fill(.white.opacity(0.3)).frame(width: 2).padding(.vertical, 2)
+            Group {
+                if editing {
+                    TextField("引言", text: $page.openingQuote, axis: .vertical)
+                        .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85)).tint(.white)
+                } else {
+                    Text(page.openingQuote)
+                        .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 20).padding(.top, 20)
     }
 }
 
@@ -239,6 +382,10 @@ struct IHORView: View {
     @State private var bgPick: PhotosPickerItem?
     @State private var showToast = false
     @State private var safeTop: CGFloat = 50
+
+    private var draftBinding: Binding<JournalPage> {
+        Binding(get: { store.draft }, set: { store.draft = $0 })
+    }
 
     var body: some View {
         ZStack {
@@ -252,6 +399,7 @@ struct IHORView: View {
             }
             .frame(width: sw, height: sh)
             .clipped()
+            .allowsHitTesting(false)
 
             // 2. Gradient overlay
             LinearGradient(
@@ -264,6 +412,7 @@ struct IHORView: View {
                 startPoint: .top, endPoint: .bottom
             )
             .frame(width: sw, height: sh)
+            .allowsHitTesting(false)
 
             // 3. Scrollable content — double-tap anywhere to restore UI
             scrollContent
@@ -297,7 +446,6 @@ struct IHORView: View {
                     .padding(.top, safeTop + 8)
                     .padding(.trailing, 16)
                     .transition(.opacity)
-                    .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
             }
         }
         // 6. Background picker — hidden when uiHidden
@@ -312,17 +460,18 @@ struct IHORView: View {
                 }
                 .padding(.leading, 16).padding(.top, safeTop + 8)
                 .transition(.opacity)
-                .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
                 .onChange(of: bgPick) { _, item in
                     Task {
                         guard let item,
                               let data = try? await item.loadTransferable(type: Data.self),
                               let name = store.saveImageData(data) else { return }
                         store.draft.backgroundImageName = name
+                        bgPick = nil
                     }
                 }
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
                 .windows.first?.safeAreaInsets
@@ -330,103 +479,61 @@ struct IHORView: View {
         }
     }
 
-    // MARK: Scroll content
-
     private var scrollContent: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                titleSection
-                openingQuoteSection
-                ForEach(store.draft.entries) { entry in
-                    EntryBlock(entryID: entry.id, editing: editing)
-                }
-                if editing {
-                    Button {
-                        store.draft.entries.append(ArtworkEntry())
-                    } label: {
-                        Label("新增条目", systemImage: "plus.circle")
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.45))
-                            .padding(.horizontal, 20).padding(.top, 20)
-                    }
-                }
-                Color.clear.frame(height: 100)
-            }
+            PageContent(page: draftBinding, editing: editing, width: sw, topInset: sh * 0.38)
         }
+        .scrollDismissesKeyboard(.interactively)
         .ignoresSafeArea(edges: .top)
     }
 
-    private var titleSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Color.clear.frame(height: sh * 0.38)
-            Group {
-                if editing {
-                    TextField("标题", text: Binding(
-                        get: { store.draft.title },
-                        set: { store.draft.title = $0 }
-                    ))
-                    .font(.system(size: 30, weight: .bold)).foregroundStyle(.white).tint(.white)
-                } else {
-                    Text(store.draft.title)
-                        .font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
-                }
-            }
-            Text("•").font(.title2).foregroundStyle(.white.opacity(0.45))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20).padding(.bottom, 22)
-    }
-
-    private var openingQuoteSection: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Rectangle().fill(.white.opacity(0.3)).frame(width: 2).padding(.vertical, 2)
-            Group {
-                if editing {
-                    TextField("引言", text: Binding(
-                        get: { store.draft.openingQuote },
-                        set: { store.draft.openingQuote = $0 }
-                    ), axis: .vertical)
-                    .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85)).tint(.white)
-                } else {
-                    Text(store.draft.openingQuote)
-                        .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85))
-                }
-            }
-        }
-        .padding(.horizontal, 20).padding(.top, 20)
+    private func circleIcon(_ name: String, weight: Font.Weight = .bold, dim: Bool = false) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 12, weight: weight))
+            .padding(9)
+            .background(.ultraThinMaterial, in: Circle())
+            .foregroundStyle(dim ? Color.white.opacity(0.6) : Color.white)
     }
 
     private var toolbarButtons: some View {
         VStack(alignment: .trailing, spacing: 8) {
-            // 新建：替换 draft 为空白页
+            // 新建：当前草稿存入历史（最多保留 3 次），再开空白页
             Button {
+                dismissKeyboard()
                 withAnimation(.easeInOut(duration: 0.2)) {
-                    store.draft = JournalPage()
+                    store.startNewDraft()
                     editing = false
                 }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .bold))
-                    .padding(9)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .foregroundStyle(.white)
-            }
+            } label: { circleIcon("plus") }
             .buttonStyle(.plain)
+
+            // 最近 3 次制作
+            if !store.history.isEmpty {
+                Menu {
+                    ForEach(store.history) { p in
+                        Button {
+                            dismissKeyboard()
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                store.restoreFromHistory(id: p.id)
+                                editing = false
+                            }
+                        } label: {
+                            Text(p.title + " · " + minuteFmt.string(from: p.savedAt))
+                        }
+                    }
+                } label: { circleIcon("clock.arrow.circlepath", weight: .medium) }
+            }
 
             // 隐藏 UI：点击隐藏，双击屏幕恢复
             Button {
+                dismissKeyboard()
                 withAnimation(.easeInOut(duration: 0.25)) { store.uiHidden = true }
-            } label: {
-                Image(systemName: "eye.slash")
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(9)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .foregroundStyle(.white.opacity(0.6))
-            }
+            } label: { circleIcon("eye.slash", weight: .medium, dim: true) }
             .buttonStyle(.plain)
 
             if editing {
                 Button {
+                    dismissKeyboard()
                     store.saveToNavi()
                     showToast = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
@@ -439,13 +546,28 @@ struct IHORView: View {
                         .background(.white, in: Capsule())
                         .foregroundStyle(.black)
                 }
-            }
 
-            Button(editing ? "完成" : "编辑") { editing.toggle() }
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(.ultraThinMaterial, in: Capsule())
-                .foregroundStyle(.white)
+                Button {
+                    dismissKeyboard()
+                    withAnimation(.easeInOut(duration: 0.2)) { editing = false }
+                } label: {
+                    Text("退出编辑")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .foregroundStyle(Color(red: 1.0, green: 0.4, blue: 0.4))
+                }
+            } else {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { editing = true }
+                } label: {
+                    Text("编辑")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .foregroundStyle(.white)
+                }
+            }
         }
     }
 }
@@ -454,11 +576,25 @@ struct IHORView: View {
 
 struct EntryBlock: View {
     @EnvironmentObject var store: JournalStore
+    @Binding var page: JournalPage
     let entryID: UUID
     let editing: Bool
+    let width: CGFloat
     @State private var newPics: [PhotosPickerItem] = []
 
-    private var idx: Int? { store.draft.entries.firstIndex { $0.id == entryID } }
+    private var idx: Int? { page.entries.firstIndex { $0.id == entryID } }
+
+    // Id-based binding: safe even if the entry is deleted while a field is still on screen
+    private func field(_ kp: WritableKeyPath<ArtworkEntry, String>) -> Binding<String> {
+        Binding(
+            get: { page.entries.first(where: { $0.id == entryID })?[keyPath: kp] ?? "" },
+            set: { v in
+                if let c = page.entries.firstIndex(where: { $0.id == entryID }) {
+                    page.entries[c][keyPath: kp] = v
+                }
+            }
+        )
+    }
 
     var body: some View {
         if let i = idx { entryContent(i: i) }
@@ -466,9 +602,9 @@ struct EntryBlock: View {
 
     @ViewBuilder
     private func entryContent(i: Int) -> some View {
-        let e = store.draft.entries[i]
+        let e = page.entries[i]
         VStack(alignment: .leading, spacing: 10) {
-            FixedImageStrip(names: e.imageNames, stripHeight: 160, containerWidth: sw)
+            FixedImageStrip(names: e.imageNames, stripHeight: 160, containerWidth: width)
 
             if editing && e.imageNames.count < 3 {
                 PhotosPicker(
@@ -486,9 +622,11 @@ struct EntryBlock: View {
                         for item in items {
                             guard let data = try? await item.loadTransferable(type: Data.self),
                                   let name = store.saveImageData(data),
-                                  let cur = store.draft.entries.firstIndex(where: { $0.id == entryID })
+                                  let cur = page.entries.firstIndex(where: { $0.id == entryID })
                             else { continue }
-                            store.draft.entries[cur].imageNames.append(name)
+                            if page.entries[cur].imageNames.count < 3 {
+                                page.entries[cur].imageNames.append(name)
+                            }
                         }
                         newPics = []
                     }
@@ -498,39 +636,36 @@ struct EntryBlock: View {
             if !e.category.isEmpty || editing {
                 Group {
                     if editing {
-                        TextField("O_O", text: Binding(
-                            get: { store.draft.entries[i].category },
-                            set: { store.draft.entries[i].category = $0 }
-                        ))
-                        .multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.6)).tint(.white)
+                        TextField("O_O", text: field(\.category))
+                            .multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.6)).tint(.white)
                     } else {
                         Text(e.category).foregroundStyle(.white.opacity(0.6))
                     }
                 }
                 .font(.system(size: 14, weight: .light))
-                .frame(maxWidth: .infinity)
+                .frame(width: width)
             }
 
             if !e.quote.isEmpty || editing {
                 HStack(alignment: .top, spacing: 12) {
                     Rectangle().fill(.white.opacity(0.3)).frame(width: 2).padding(.vertical, 2)
-                    if editing {
-                        TextField("条目引言", text: Binding(
-                            get: { store.draft.entries[i].quote },
-                            set: { store.draft.entries[i].quote = $0 }
-                        ), axis: .vertical)
-                        .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85)).tint(.white)
-                    } else {
-                        Text(e.quote)
-                            .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85))
+                    Group {
+                        if editing {
+                            TextField("条目引言", text: field(\.quote), axis: .vertical)
+                                .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85)).tint(.white)
+                        } else {
+                            Text(e.quote)
+                                .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85))
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, 20)
             }
 
             if editing {
                 Button(role: .destructive) {
-                    store.draft.entries.removeAll { $0.id == entryID }
+                    page.entries.removeAll { $0.id == entryID }
                 } label: {
                     Label("删除此条目", systemImage: "trash")
                         .font(.caption).foregroundStyle(.red.opacity(0.55))
@@ -538,6 +673,7 @@ struct EntryBlock: View {
                 .padding(.horizontal, 20)
             }
         }
+        .frame(width: width, alignment: .leading)
         .padding(.top, 18)
     }
 }
@@ -568,10 +704,8 @@ struct NAVIView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            // Scrollable content
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
-                    // Space for the fixed header
                     Color.clear.frame(height: safeTop + 56)
 
                     if store.saved.isEmpty {
@@ -592,7 +726,6 @@ struct NAVIView: View {
             }
             .ignoresSafeArea(edges: .top)
 
-            // Fixed header — outside ScrollView, no gesture conflicts
             HStack(alignment: .center) {
                 Text("NAVI")
                     .font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
@@ -615,8 +748,8 @@ struct NAVIView: View {
                 .windows.first?.safeAreaInsets
             safeTop = insets?.top ?? 50
         }
-        .sheet(item: $selectedPage) { page in
-            PageDetailView(page: page).environmentObject(store)
+        .fullScreenCover(item: $selectedPage) { page in
+            PageDetailView(pageID: page.id).environmentObject(store)
         }
     }
 
@@ -629,11 +762,10 @@ struct NAVIView: View {
         .background(.white.opacity(0.08), in: Capsule())
     }
 
-    // Use onTapGesture instead of Button to avoid ScrollView gesture delay
     private func sortBtn(_ label: String, mode: NaviSortMode) -> some View {
         Text(label)
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(sortMode == mode ? .black : .white.opacity(0.5))
+            .foregroundStyle(sortMode == mode ? Color.black : Color.white.opacity(0.5))
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background {
                 if sortMode == mode { Capsule().fill(.white) }
@@ -656,7 +788,6 @@ struct PageCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Upper section — tap to open detail
             VStack(alignment: .leading, spacing: 0) {
                 heroBlock
                 openingQuoteBlock
@@ -667,7 +798,6 @@ struct PageCard: View {
             .contentShape(Rectangle())
             .onTapGesture { onTap() }
 
-            // Footer with action buttons — independent of card tap
             footerBlock
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -709,14 +839,12 @@ struct PageCard: View {
                 .font(.system(size: 10)).foregroundStyle(.white.opacity(0.2))
                 .padding(.leading, 12)
             Spacer()
-            // Favorite — 44 × 44 tap target
             Image(systemName: page.isFavorited ? "star.fill" : "star")
                 .font(.system(size: 15))
-                .foregroundStyle(page.isFavorited ? .yellow : .white.opacity(0.35))
+                .foregroundStyle(page.isFavorited ? Color.yellow : Color.white.opacity(0.35))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
                 .onTapGesture { store.toggleFavorite(id: page.id) }
-            // Delete — 44 × 44 tap target
             Image(systemName: "trash")
                 .font(.system(size: 13))
                 .foregroundStyle(.red.opacity(0.4))
@@ -753,89 +881,59 @@ struct PageCard: View {
     }
 }
 
-// MARK: - PageDetailView
+// MARK: - PageDetailView (editable)
 
 struct PageDetailView: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.dismiss) private var dismiss
-    let page: JournalPage
+    let pageID: UUID
+    @State private var editing = false
+    @State private var bgPick: PhotosPickerItem?
     @State private var safeTop: CGFloat = 50
 
+    private var page: JournalPage? { store.saved.first { $0.id == pageID } }
+
+    private var pageBinding: Binding<JournalPage> {
+        Binding(
+            get: { store.saved.first(where: { $0.id == pageID }) ?? JournalPage() },
+            set: { n in
+                if let i = store.saved.firstIndex(where: { $0.id == pageID }) { store.saved[i] = n }
+            }
+        )
+    }
+
     var body: some View {
-        ZStack {
-            // Background image
-            Group {
-                if let img = store.uiImage(named: page.backgroundImageName) {
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else { Color(white: 0.08) }
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack(alignment: .topLeading) {
+                background(w: w, h: h)
+
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0.1), location: 0),
+                        .init(color: .black.opacity(0.5), location: 0.3),
+                        .init(color: .black.opacity(0.92), location: 0.6),
+                        .init(color: .black.opacity(0.98), location: 1.0)
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .frame(width: w, height: h)
+                .allowsHitTesting(false)
+
+                ScrollView(showsIndicators: false) {
+                    PageContent(page: pageBinding, editing: editing, width: w, topInset: h * 0.36, showDate: true)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .frame(width: w, height: h)
+
+                topBar(w: w)
             }
-            .ignoresSafeArea()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: w, height: h)
             .clipped()
-
-            // Gradient
-            LinearGradient(
-                stops: [
-                    .init(color: .black.opacity(0.1), location: 0),
-                    .init(color: .black.opacity(0.5), location: 0.3),
-                    .init(color: .black.opacity(0.92), location: 0.6),
-                    .init(color: .black.opacity(0.98), location: 1.0)
-                ],
-                startPoint: .top, endPoint: .bottom
-            )
-            .ignoresSafeArea()
-
-            // Full content scroll — no lineLimit on quotes
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Color.clear.frame(height: sh * 0.36)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(page.title)
-                            .font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
-                        Text("•").font(.title2).foregroundStyle(.white.opacity(0.45))
-                    }
-                    .padding(.horizontal, 20).padding(.bottom, 22)
-
-                    HStack(alignment: .top, spacing: 12) {
-                        Rectangle().fill(.white.opacity(0.3)).frame(width: 2).padding(.vertical, 2)
-                        Text(page.openingQuote)
-                            .font(.system(size: 16, design: .serif).italic())
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
-                    .padding(.horizontal, 20).padding(.top, 20)
-
-                    ForEach(page.entries) { entry in
-                        detailEntry(entry)
-                    }
-
-                    Text(minuteFmt.string(from: page.savedAt))
-                        .font(.caption2).foregroundStyle(.white.opacity(0.25))
-                        .padding(.horizontal, 20).padding(.top, 24)
-
-                    Color.clear.frame(height: 60)
-                }
-            }
-            .ignoresSafeArea(edges: .top)
-
-            // Close button top-right
-            VStack {
-                HStack {
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
-                            .padding(10)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 16)
-                }
-                .padding(.top, safeTop + 8)
-                Spacer()
-            }
         }
+        .ignoresSafeArea()
+        .background(Color.black)
         .preferredColorScheme(.dark)
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
@@ -845,29 +943,78 @@ struct PageDetailView: View {
     }
 
     @ViewBuilder
-    private func detailEntry(_ entry: ArtworkEntry) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !entry.imageNames.isEmpty {
-                FixedImageStrip(names: entry.imageNames, stripHeight: 200, containerWidth: sw)
-            }
-            if !entry.category.isEmpty {
-                Text(entry.category)
-                    .font(.system(size: 14, weight: .light))
-                    .foregroundStyle(.white.opacity(0.6))
-                    .frame(maxWidth: .infinity)
-            }
-            if !entry.quote.isEmpty {
-                HStack(alignment: .top, spacing: 12) {
-                    Rectangle().fill(.white.opacity(0.3)).frame(width: 2).padding(.vertical, 2)
-                    Text(entry.quote)
-                        .font(.system(size: 16, design: .serif).italic())
-                        .foregroundStyle(.white.opacity(0.85))
-                        // No lineLimit — show full text
+    private func background(w: CGFloat, h: CGFloat) -> some View {
+        if let img = store.uiImage(named: page?.backgroundImageName) {
+            Image(uiImage: img)
+                .resizable().scaledToFill()
+                .frame(width: w, height: h)
+                .clipped()
+                .allowsHitTesting(false)
+        } else {
+            Color(white: 0.08).frame(width: w, height: h)
+        }
+    }
+
+    private func topBar(w: CGFloat) -> some View {
+        HStack(alignment: .top) {
+            if editing {
+                PhotosPicker(selection: $bgPick, matching: .images) {
+                    Label("换背景", systemImage: "photo.badge.plus")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .foregroundStyle(.white)
                 }
-                .padding(.horizontal, 20)
+                .onChange(of: bgPick) { _, item in
+                    Task {
+                        guard let item,
+                              let data = try? await item.loadTransferable(type: Data.self),
+                              let name = store.saveImageData(data) else { return }
+                        var p = pageBinding.wrappedValue
+                        p.backgroundImageName = name
+                        pageBinding.wrappedValue = p
+                        bgPick = nil
+                    }
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 8) {
+                Button { dismissKeyboard(); dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .padding(10)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                if editing {
+                    Button {
+                        dismissKeyboard()
+                        withAnimation(.easeInOut(duration: 0.2)) { editing = false }
+                    } label: {
+                        Text("退出编辑")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .foregroundStyle(Color(red: 1.0, green: 0.4, blue: 0.4))
+                    }
+                } else {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { editing = true }
+                    } label: {
+                        Text("编辑")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                }
             }
         }
-        .padding(.top, 24)
+        .padding(.horizontal, 16)
+        .padding(.top, safeTop + 8)
+        .frame(width: w)
     }
 }
 
