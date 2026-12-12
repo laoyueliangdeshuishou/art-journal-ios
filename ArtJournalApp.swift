@@ -47,16 +47,21 @@ private struct PersistedStore: Codable {
 
 @MainActor
 final class JournalStore: ObservableObject {
-    @Published var draft = JournalPage() { didSet { guard !loading else { return }; persist() } }
+    // drafts[0] is the newest; at most 3 are kept (shown as vertical pages in IHOR)
+    @Published var drafts: [JournalPage] = [JournalPage()] { didSet { guard !loading else { return }; persist() } }
     @Published var saved: [JournalPage] = [] { didSet { guard !loading else { return }; persist() } }
-    @Published var history: [JournalPage] = [] { didSet { guard !loading else { return }; persist() } }
-    @Published var uiHidden = false   // session-only, not persisted
+    @Published var currentID: UUID? = nil   // session-only
+    @Published var uiHidden = false         // session-only, not persisted
 
     private let key = "artjournal-v3"
     private var loading = false
     var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
 
-    init() { load() }
+    init() { load(); currentID = drafts.first?.id }
+
+    var currentPage: JournalPage {
+        drafts.first(where: { $0.id == currentID }) ?? drafts[0]
+    }
 
     func uiImage(named n: String?) -> UIImage? {
         guard let n else { return nil }
@@ -71,8 +76,9 @@ final class JournalStore: ObservableObject {
         return name
     }
 
-    func saveToNavi() {
-        var p = draft; p.savedAt = Date(); p.id = UUID()
+    func saveToNavi(id: UUID) {
+        guard var p = drafts.first(where: { $0.id == id }) else { return }
+        p.savedAt = Date(); p.id = UUID(); p.isFavorited = false
         saved.insert(p, at: 0)
     }
 
@@ -84,36 +90,20 @@ final class JournalStore: ObservableObject {
         }
     }
 
-    // MARK: Draft history (keeps the last 3 creations)
-
-    private func isBlank(_ p: JournalPage) -> Bool {
-        let d = JournalPage()
-        return p.entries.isEmpty && p.backgroundImageName == nil
-            && p.title == d.title && p.openingQuote == d.openingQuote
-    }
-
-    private func archiveDraft() {
-        guard !isBlank(draft) else { return }
-        var p = draft; p.savedAt = Date()
-        history.removeAll { $0.id == p.id }
-        history.insert(p, at: 0)
-        if history.count > 3 { history = Array(history.prefix(3)) }
-    }
-
-    func startNewDraft() {
-        archiveDraft()
-        draft = JournalPage()
-    }
-
-    func restoreFromHistory(id: UUID) {
-        guard let i = history.firstIndex(where: { $0.id == id }) else { return }
-        let target = history.remove(at: i)
-        archiveDraft()
-        draft = target
+    /// Adds a blank page on top, keeps only the latest 3. Returns the new page id.
+    func startNewDraft() -> UUID {
+        let n = JournalPage()
+        var list = drafts
+        list.insert(n, at: 0)
+        if list.count > 3 { list = Array(list.prefix(3)) }
+        drafts = list
+        currentID = n.id
+        return n.id
     }
 
     private func persist() {
-        guard let d = try? JSONEncoder().encode(PersistedStore(draft: draft, savedPages: saved, history: history)) else { return }
+        let payload = PersistedStore(draft: drafts[0], savedPages: saved, history: Array(drafts.dropFirst()))
+        guard let d = try? JSONEncoder().encode(payload) else { return }
         UserDefaults.standard.set(d, forKey: key)
     }
 
@@ -121,7 +111,9 @@ final class JournalStore: ObservableObject {
         defer { loading = false }
         guard let d = UserDefaults.standard.data(forKey: key),
               let s = try? JSONDecoder().decode(PersistedStore.self, from: d) else { return }
-        loading = true; draft = s.draft; saved = s.savedPages; history = s.history ?? []
+        loading = true
+        drafts = Array(([s.draft] + (s.history ?? [])).prefix(3))
+        saved = s.savedPages
     }
 }
 
@@ -221,9 +213,8 @@ struct MainView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             ambientColor.ignoresSafeArea()
-                .animation(.easeInOut(duration: 0.4), value: store.draft.backgroundImageName)
+                .animation(.easeInOut(duration: 0.4), value: store.currentPage.backgroundImageName)
 
-            // Both tabs stay alive; switching only cross-fades (no rebuild, no state loss)
             ZStack {
                 IHORView()
                     .opacity(tab == 0 ? 1 : 0)
@@ -263,7 +254,7 @@ struct MainView: View {
     }
 
     private var ambientColor: Color {
-        guard let img = store.uiImage(named: store.draft.backgroundImageName) else {
+        guard let img = store.uiImage(named: store.currentPage.backgroundImageName) else {
             return Color(red: 0.07, green: 0.07, blue: 0.08)
         }
         return .ambient(from: img)
@@ -374,24 +365,26 @@ struct PageContent: View {
     }
 }
 
-// MARK: - IHORView
+// MARK: - IHORPage (one full-screen page)
 
-struct IHORView: View {
+struct IHORPage: View {
     @EnvironmentObject var store: JournalStore
-    @State private var editing = false
-    @State private var bgPick: PhotosPickerItem?
-    @State private var showToast = false
-    @State private var safeTop: CGFloat = 50
+    let pageID: UUID
+    let editing: Bool
 
-    private var draftBinding: Binding<JournalPage> {
-        Binding(get: { store.draft }, set: { store.draft = $0 })
+    private var binding: Binding<JournalPage> {
+        Binding(
+            get: { store.drafts.first(where: { $0.id == pageID }) ?? JournalPage() },
+            set: { n in
+                if let i = store.drafts.firstIndex(where: { $0.id == pageID }) { store.drafts[i] = n }
+            }
+        )
     }
 
     var body: some View {
         ZStack {
-            // 1. Background image
             Group {
-                if let img = store.uiImage(named: store.draft.backgroundImageName) {
+                if let img = store.uiImage(named: binding.wrappedValue.backgroundImageName) {
                     Image(uiImage: img).resizable().scaledToFill()
                 } else {
                     Color(white: 0.08)
@@ -401,7 +394,6 @@ struct IHORView: View {
             .clipped()
             .allowsHitTesting(false)
 
-            // 2. Gradient overlay
             LinearGradient(
                 stops: [
                     .init(color: .black.opacity(0.08), location: 0),
@@ -414,17 +406,70 @@ struct IHORView: View {
             .frame(width: sw, height: sh)
             .allowsHitTesting(false)
 
-            // 3. Scrollable content — double-tap anywhere to restore UI
-            scrollContent
-                .simultaneousGesture(
-                    TapGesture(count: 2).onEnded {
-                        if store.uiHidden {
-                            withAnimation(.easeInOut(duration: 0.25)) { store.uiHidden = false }
+            ScrollView(showsIndicators: false) {
+                PageContent(page: binding, editing: editing, width: sw, topInset: sh * 0.38)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+            .frame(width: sw, height: sh)
+            .simultaneousGesture(
+                TapGesture(count: 2).onEnded {
+                    if store.uiHidden {
+                        withAnimation(.easeInOut(duration: 0.25)) { store.uiHidden = false }
+                    }
+                }
+            )
+        }
+        .frame(width: sw, height: sh)
+        .clipped()
+    }
+}
+
+// MARK: - IHORView
+
+struct IHORView: View {
+    @EnvironmentObject var store: JournalStore
+    @State private var editing = false
+    @State private var bgPick: PhotosPickerItem?
+    @State private var showToast = false
+    @State private var safeTop: CGFloat = 50
+    @State private var pos: UUID? = nil
+
+    private var curID: UUID { pos ?? store.currentID ?? store.drafts[0].id }
+
+    var body: some View {
+        ZStack {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    ForEach(store.drafts) { p in
+                        IHORPage(pageID: p.id, editing: editing && p.id == curID)
+                            .frame(width: sw, height: sh)
+                            .id(p.id)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $pos)
+            .scrollDisabled(editing)
+            .ignoresSafeArea()
+
+            // Page dots (only when more than one page)
+            if store.drafts.count > 1 && !store.uiHidden {
+                HStack {
+                    VStack(spacing: 6) {
+                        ForEach(store.drafts) { p in
+                            Circle()
+                                .fill(Color.white.opacity(p.id == curID ? 0.9 : 0.25))
+                                .frame(width: 5, height: 5)
                         }
                     }
-                )
+                    .padding(.leading, 6)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+            }
 
-            // 4. Toast
             VStack {
                 Spacer()
                 Text("已保存到 NAVI  ✓")
@@ -439,7 +484,6 @@ struct IHORView: View {
             .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // 5. Toolbar — hidden when uiHidden
         .overlay(alignment: .topTrailing) {
             if !store.uiHidden {
                 toolbarButtons
@@ -448,7 +492,6 @@ struct IHORView: View {
                     .transition(.opacity)
             }
         }
-        // 6. Background picker — hidden when uiHidden
         .overlay(alignment: .topLeading) {
             if editing && !store.uiHidden {
                 PhotosPicker(selection: $bgPick, matching: .images) {
@@ -462,29 +505,28 @@ struct IHORView: View {
                 .transition(.opacity)
                 .onChange(of: bgPick) { _, item in
                     Task {
+                        let target = curID
                         guard let item,
                               let data = try? await item.loadTransferable(type: Data.self),
-                              let name = store.saveImageData(data) else { return }
-                        store.draft.backgroundImageName = name
+                              let name = store.saveImageData(data),
+                              let i = store.drafts.firstIndex(where: { $0.id == target }) else { return }
+                        store.drafts[i].backgroundImageName = name
                         bgPick = nil
                     }
                 }
             }
         }
         .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
+        .onChange(of: pos) { _, p in
+            if let p { store.currentID = p }
+            editing = false
+        }
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
                 .windows.first?.safeAreaInsets
             safeTop = insets?.top ?? 50
+            if pos == nil { pos = store.currentID }
         }
-    }
-
-    private var scrollContent: some View {
-        ScrollView(showsIndicators: false) {
-            PageContent(page: draftBinding, editing: editing, width: sw, topInset: sh * 0.38)
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .ignoresSafeArea(edges: .top)
     }
 
     private func circleIcon(_ name: String, weight: Font.Weight = .bold, dim: Bool = false) -> some View {
@@ -497,34 +539,15 @@ struct IHORView: View {
 
     private var toolbarButtons: some View {
         VStack(alignment: .trailing, spacing: 8) {
-            // 新建：当前草稿存入历史（最多保留 3 次），再开空白页
+            // 新建：在最上方新增一页，最多保留最近 3 页，上下翻页切换
             Button {
                 dismissKeyboard()
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    store.startNewDraft()
-                    editing = false
-                }
+                editing = false
+                let id = store.startNewDraft()
+                withAnimation(.easeInOut(duration: 0.3)) { pos = id }
             } label: { circleIcon("plus") }
             .buttonStyle(.plain)
 
-            // 最近 3 次制作
-            if !store.history.isEmpty {
-                Menu {
-                    ForEach(store.history) { p in
-                        Button {
-                            dismissKeyboard()
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                store.restoreFromHistory(id: p.id)
-                                editing = false
-                            }
-                        } label: {
-                            Text(p.title + " · " + minuteFmt.string(from: p.savedAt))
-                        }
-                    }
-                } label: { circleIcon("clock.arrow.circlepath", weight: .medium) }
-            }
-
-            // 隐藏 UI：点击隐藏，双击屏幕恢复
             Button {
                 dismissKeyboard()
                 withAnimation(.easeInOut(duration: 0.25)) { store.uiHidden = true }
@@ -534,7 +557,7 @@ struct IHORView: View {
             if editing {
                 Button {
                     dismissKeyboard()
-                    store.saveToNavi()
+                    store.saveToNavi(id: curID)
                     showToast = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
                         withAnimation { showToast = false }
@@ -584,7 +607,6 @@ struct EntryBlock: View {
 
     private var idx: Int? { page.entries.firstIndex { $0.id == entryID } }
 
-    // Id-based binding: safe even if the entry is deleted while a field is still on screen
     private func field(_ kp: WritableKeyPath<ArtworkEntry, String>) -> Binding<String> {
         Binding(
             get: { page.entries.first(where: { $0.id == entryID })?[keyPath: kp] ?? "" },
@@ -695,10 +717,8 @@ struct NAVIView: View {
         case .date:
             return store.saved
         case .favorites:
-            return store.saved.sorted { a, b in
-                if a.isFavorited != b.isFavorited { return a.isFavorited }
-                return a.savedAt > b.savedAt
-            }
+            // Only starred pages
+            return store.saved.filter { $0.isFavorited }
         }
     }
 
@@ -708,11 +728,11 @@ struct NAVIView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Color.clear.frame(height: safeTop + 56)
 
-                    if store.saved.isEmpty {
+                    if sortedPages.isEmpty {
                         VStack(spacing: 10) {
-                            Image(systemName: "bookmark")
+                            Image(systemName: sortMode == .favorites ? "star" : "bookmark")
                                 .font(.system(size: 26)).foregroundStyle(.white.opacity(0.2))
-                            Text("在 IHOR 创作后，点「保存到NAVI」")
+                            Text(sortMode == .favorites ? "还没有星标内容" : "在 IHOR 创作后，点「保存到NAVI」")
                                 .font(.caption).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.3))
                         }
                         .frame(maxWidth: .infinity).padding(.top, 50)
@@ -881,13 +901,14 @@ struct PageCard: View {
     }
 }
 
-// MARK: - PageDetailView (editable)
+// MARK: - PageDetailView (editable, with hide button)
 
 struct PageDetailView: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.dismiss) private var dismiss
     let pageID: UUID
     @State private var editing = false
+    @State private var hidden = false
     @State private var bgPick: PhotosPickerItem?
     @State private var safeTop: CGFloat = 50
 
@@ -926,8 +947,16 @@ struct PageDetailView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .frame(width: w, height: h)
+                .simultaneousGesture(
+                    TapGesture(count: 2).onEnded {
+                        if hidden { withAnimation(.easeInOut(duration: 0.25)) { hidden = false } }
+                    }
+                )
 
-                topBar(w: w)
+                if !hidden {
+                    topBar(w: w)
+                        .transition(.opacity)
+                }
             }
             .frame(width: w, height: h)
             .clipped()
@@ -985,6 +1014,20 @@ struct PageDetailView: View {
                         .padding(10)
                         .background(.ultraThinMaterial, in: Circle())
                         .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                // 隐藏界面按钮：双击屏幕恢复
+                Button {
+                    dismissKeyboard()
+                    editing = false
+                    withAnimation(.easeInOut(duration: 0.25)) { hidden = true }
+                } label: {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(9)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .foregroundStyle(Color.white.opacity(0.6))
                 }
                 .buttonStyle(.plain)
 
