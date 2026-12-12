@@ -1,4 +1,6 @@
-
+import SwiftUI
+import PhotosUI
+import UIKit
 @main
 struct ArtJournalApp: App {
     @StateObject private var store = JournalStore()
