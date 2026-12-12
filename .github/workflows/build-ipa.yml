@@ -1,7 +1,7 @@
 name: build-ipa
 on:
   push:
-    branches: [main]
+    branches: [main, ui-fixes]
   workflow_dispatch:
 
 jobs:
