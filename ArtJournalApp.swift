@@ -102,9 +102,9 @@ final class JournalStore: ObservableObject {
         return n.id
     }
 
-    /// Renders the whole page (background, text, imported images) without any UI and saves it to Photos.
-    func saveToAlbum(_ page: JournalPage, completion: @escaping (Bool) -> Void) {
-        let renderer = ImageRenderer(content: ExportView(page: page).environmentObject(self))
+    /// Renders the page exactly as seen with the UI hidden (no date) and saves it to Photos.
+    func saveToAlbum(_ page: JournalPage, topFactor: CGFloat = 0.38, completion: @escaping (Bool) -> Void) {
+        let renderer = ImageRenderer(content: ExportView(page: page, topFactor: topFactor).environmentObject(self))
         renderer.scale = UIScreen.main.scale
         renderer.proposedSize = ProposedViewSize(width: sw, height: nil)
         guard let img = renderer.uiImage else { completion(false); return }
@@ -401,25 +401,26 @@ struct PageContent: View {
     }
 }
 
-// MARK: - ExportView (no UI, whole page as image)
+// MARK: - ExportView (same look as the UI-hidden screen, no date)
 
 struct ExportView: View {
     @EnvironmentObject var store: JournalStore
     let page: JournalPage
+    var topFactor: CGFloat = 0.38
 
     var body: some View {
-        PageContent(page: .constant(page), editing: false, width: sw, topInset: sh * 0.38, showDate: false)
-            .frame(width: sw)
+        PageContent(page: .constant(page), editing: false, width: sw, topInset: sh * topFactor, showDate: false)
+            .frame(width: sw, alignment: .topLeading)
             .frame(minHeight: sh, alignment: .top)
-            .background {
-                GeometryReader { g in
+            .background(alignment: .top) {
+                VStack(spacing: 0) {
                     ZStack {
                         if let img = store.uiImage(named: page.backgroundImageName) {
                             Image(uiImage: img).resizable().scaledToFill()
-                                .frame(width: g.size.width, height: g.size.height)
+                                .frame(width: sw, height: sh)
                                 .clipped()
                         } else {
-                            Color(white: 0.08)
+                            Color(white: 0.08).frame(width: sw, height: sh)
                         }
                         LinearGradient(
                             stops: [
@@ -430,9 +431,13 @@ struct ExportView: View {
                             ],
                             startPoint: .top, endPoint: .bottom
                         )
+                        .frame(width: sw, height: sh)
                     }
-                    .frame(width: g.size.width, height: g.size.height)
+                    .frame(width: sw, height: sh)
+                    .clipped()
+                    Color(red: 0.03, green: 0.03, blue: 0.03)
                 }
+                .frame(width: sw)
             }
             .environment(\.colorScheme, .dark)
     }
@@ -642,11 +647,11 @@ struct IHORView: View {
             } label: { circleIcon("eye.slash", weight: .medium, dim: true) }
             .buttonStyle(.plain)
 
-            // 保存到相册（无UI整页图）
+            // 保存到相册（与隐藏UI后的画面一致，不含时间）
             Button {
                 dismissKeyboard()
                 guard let p = store.drafts.first(where: { $0.id == curID }) else { return }
-                store.saveToAlbum(p) { ok in
+                store.saveToAlbum(p, topFactor: 0.38) { ok in
                     toast(ok ? "已保存到相册 ✓" : "保存失败，请允许添加照片权限")
                 }
             } label: { circleIcon("square.and.arrow.down", weight: .medium) }
@@ -1007,7 +1012,7 @@ struct PageCard: View {
     }
 }
 
-// MARK: - PageDetailView (editable, hide button, swipe-left to exit, save to album)
+// MARK: - PageDetailView (editable, hide button, swipe-left anywhere to exit, save to album)
 
 struct PageDetailView: View {
     @EnvironmentObject var store: JournalStore
@@ -1060,6 +1065,7 @@ struct PageDetailView: View {
 
                 ScrollView(showsIndicators: false) {
                     PageContent(page: pageBinding, editing: editing, width: w, topInset: h * 0.36, showDate: true)
+                        .contentShape(Rectangle())
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .frame(width: w, height: h)
@@ -1067,6 +1073,18 @@ struct PageDetailView: View {
                     TapGesture(count: 2).onEnded {
                         if hidden { withAnimation(.easeInOut(duration: 0.25)) { hidden = false } }
                     }
+                )
+                // 屏幕任意位置向左滑退出（挂在滚动区域上，不会被滚动视图吃掉）
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 20, coordinateSpace: .global)
+                        .onEnded { v in
+                            let dx = v.translation.width
+                            let dy = v.translation.height
+                            if dx < -60 && abs(dx) > abs(dy) * 1.2 {
+                                dismissKeyboard()
+                                dismiss()
+                            }
+                        }
                 )
 
                 if !hidden {
@@ -1090,16 +1108,6 @@ struct PageDetailView: View {
             }
             .frame(width: w, height: h)
             .clipped()
-            // 左滑退出
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 30)
-                    .onEnded { v in
-                        if v.translation.width < -80 && abs(v.translation.height) < 70 {
-                            dismissKeyboard()
-                            dismiss()
-                        }
-                    }
-            )
         }
         .ignoresSafeArea()
         .background(Color.black)
@@ -1162,11 +1170,11 @@ struct PageDetailView: View {
                 }
                 .buttonStyle(.plain)
 
-                // 保存到相册（无UI整页图）
+                // 保存到相册（与隐藏UI后的画面一致，不含时间）
                 Button {
                     dismissKeyboard()
                     guard let p = page else { return }
-                    store.saveToAlbum(p) { ok in
+                    store.saveToAlbum(p, topFactor: 0.36) { ok in
                         toast(ok ? "已保存到相册 ✓" : "保存失败，请允许添加照片权限")
                     }
                 } label: {
