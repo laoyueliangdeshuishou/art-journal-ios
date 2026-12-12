@@ -7,6 +7,13 @@ import CoreGraphics
 private let sw = UIScreen.main.bounds.width
 private let sh = UIScreen.main.bounds.height
 
+// MARK: - Date formatter (time to minute)
+private let minuteFmt: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "yyyy年M月d日 HH:mm"
+    return f
+}()
+
 // MARK: - Models
 
 struct ArtworkEntry: Identifiable, Codable {
@@ -37,6 +44,7 @@ private struct PersistedStore: Codable {
 final class JournalStore: ObservableObject {
     @Published var draft = JournalPage() { didSet { guard !loading else { return }; persist() } }
     @Published var saved: [JournalPage] = [] { didSet { guard !loading else { return }; persist() } }
+    @Published var uiHidden = false   // session-only, not persisted
 
     private let key = "artjournal-v3"
     private var loading = false
@@ -114,7 +122,7 @@ struct AdaptiveImageTile: View {
     }
 }
 
-// MARK: - FixedImageStrip  (1 img fills width; 2–3 imgs share width equally; no H scroll)
+// MARK: - FixedImageStrip
 
 struct FixedImageStrip: View {
     @EnvironmentObject var store: JournalStore
@@ -153,21 +161,24 @@ struct MainView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // Ambient background fills full screen including safe areas
             ambientColor.ignoresSafeArea()
 
-            // Content fills full screen
             Group {
-                if tab == 0 { IHORView() }
-                else { NAVIView() }
+                if tab == 0 {
+                    IHORView()
+                } else {
+                    NAVIView()
+                        .onAppear { store.uiHidden = false }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
 
-            // Tab bar hides when keyboard is up
-            if !keyboardUp {
+            // Tab bar hides with keyboard or when UI is hidden
+            if !keyboardUp && !store.uiHidden {
                 tabBar
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -227,12 +238,11 @@ struct IHORView: View {
     @State private var editing = false
     @State private var bgPick: PhotosPickerItem?
     @State private var showToast = false
-    // Read from UIKit on appear so toolbar clears the status bar correctly
     @State private var safeTop: CGFloat = 50
 
     var body: some View {
         ZStack {
-            // 1. Background image covers full screen
+            // 1. Background image
             Group {
                 if let img = store.uiImage(named: store.draft.backgroundImageName) {
                     Image(uiImage: img).resizable().scaledToFill()
@@ -243,7 +253,7 @@ struct IHORView: View {
             .frame(width: sw, height: sh)
             .clipped()
 
-            // 2. Gradient: fades image into dark background from ~35% down
+            // 2. Gradient overlay
             LinearGradient(
                 stops: [
                     .init(color: .black.opacity(0.08), location: 0),
@@ -255,10 +265,17 @@ struct IHORView: View {
             )
             .frame(width: sw, height: sh)
 
-            // 3. Scrollable content on top
+            // 3. Scrollable content — double-tap anywhere to restore UI
             scrollContent
+                .simultaneousGesture(
+                    TapGesture(count: 2).onEnded {
+                        if store.uiHidden {
+                            withAnimation(.easeInOut(duration: 0.25)) { store.uiHidden = false }
+                        }
+                    }
+                )
 
-            // 4. Toast (non-interactive, fades in/out)
+            // 4. Toast
             VStack {
                 Spacer()
                 Text("已保存到 NAVI  ✓")
@@ -273,15 +290,19 @@ struct IHORView: View {
             .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // 5. Toolbar (top right)
+        // 5. Toolbar — hidden when uiHidden
         .overlay(alignment: .topTrailing) {
-            toolbarButtons
-                .padding(.top, safeTop + 8)
-                .padding(.trailing, 16)
+            if !store.uiHidden {
+                toolbarButtons
+                    .padding(.top, safeTop + 8)
+                    .padding(.trailing, 16)
+                    .transition(.opacity)
+                    .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
+            }
         }
-        // 6. Background picker (top left, only when editing)
+        // 6. Background picker — hidden when uiHidden
         .overlay(alignment: .topLeading) {
-            if editing {
+            if editing && !store.uiHidden {
                 PhotosPicker(selection: $bgPick, matching: .images) {
                     Label("换背景", systemImage: "photo.badge.plus")
                         .font(.caption.weight(.medium))
@@ -290,6 +311,8 @@ struct IHORView: View {
                         .foregroundStyle(.white)
                 }
                 .padding(.leading, 16).padding(.top, safeTop + 8)
+                .transition(.opacity)
+                .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
                 .onChange(of: bgPick) { _, item in
                     Task {
                         guard let item,
@@ -333,7 +356,6 @@ struct IHORView: View {
         .ignoresSafeArea(edges: .top)
     }
 
-    // Title at ~38% down the screen (image visible above it)
     private var titleSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Color.clear.frame(height: sh * 0.38)
@@ -376,6 +398,33 @@ struct IHORView: View {
 
     private var toolbarButtons: some View {
         VStack(alignment: .trailing, spacing: 8) {
+            // 新建：替换 draft 为空白页
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    store.draft = JournalPage()
+                    editing = false
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .bold))
+                    .padding(9)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+
+            // 隐藏 UI：点击隐藏，双击屏幕恢复
+            Button {
+                withAnimation(.easeInOut(duration: 0.25)) { store.uiHidden = true }
+            } label: {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(9)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            .buttonStyle(.plain)
+
             if editing {
                 Button {
                     store.saveToNavi()
@@ -391,6 +440,7 @@ struct IHORView: View {
                         .foregroundStyle(.black)
                 }
             }
+
             Button(editing ? "完成" : "编辑") { editing.toggle() }
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 12).padding(.vertical, 6)
@@ -418,11 +468,8 @@ struct EntryBlock: View {
     private func entryContent(i: Int) -> some View {
         let e = store.draft.entries[i]
         VStack(alignment: .leading, spacing: 10) {
-
-            // Adaptive image strip (no horizontal scroll, max 3)
             FixedImageStrip(names: e.imageNames, stripHeight: 160, containerWidth: sw)
 
-            // Add-image button (below strip, only when < 3 images and editing)
             if editing && e.imageNames.count < 3 {
                 PhotosPicker(
                     selection: $newPics,
@@ -448,7 +495,6 @@ struct EntryBlock: View {
                 }
             }
 
-            // Category
             if !e.category.isEmpty || editing {
                 Group {
                     if editing {
@@ -465,7 +511,6 @@ struct EntryBlock: View {
                 .frame(maxWidth: .infinity)
             }
 
-            // Quote
             if !e.quote.isEmpty || editing {
                 HStack(alignment: .top, spacing: 12) {
                     Rectangle().fill(.white.opacity(0.3)).frame(width: 2).padding(.vertical, 2)
@@ -483,7 +528,6 @@ struct EntryBlock: View {
                 .padding(.horizontal, 20)
             }
 
-            // Delete
             if editing {
                 Button(role: .destructive) {
                     store.draft.entries.removeAll { $0.id == entryID }
@@ -507,11 +551,13 @@ enum NaviSortMode {
 struct NAVIView: View {
     @EnvironmentObject var store: JournalStore
     @State private var sortMode: NaviSortMode = .date
+    @State private var selectedPage: JournalPage? = nil
+    @State private var safeTop: CGFloat = 50
 
     private var sortedPages: [JournalPage] {
         switch sortMode {
         case .date:
-            return store.saved  // newest first (inserted at index 0)
+            return store.saved
         case .favorites:
             return store.saved.sorted { a, b in
                 if a.isFavorited != b.isFavorited { return a.isFavorited }
@@ -521,38 +567,61 @@ struct NAVIView: View {
     }
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 18) {
-                // Header with sort control
-                HStack(alignment: .center) {
-                    Text("NAVI")
-                        .font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
-                    Spacer()
-                    sortControl
-                }
-                .padding(.horizontal, 20).padding(.top, 68)
+        ZStack(alignment: .top) {
+            // Scrollable content
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    // Space for the fixed header
+                    Color.clear.frame(height: safeTop + 56)
 
-                if store.saved.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "bookmark")
-                            .font(.system(size: 26)).foregroundStyle(.white.opacity(0.2))
-                        Text("在 IHOR 创作后，点「保存到NAVI」")
-                            .font(.caption).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.3))
+                    if store.saved.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "bookmark")
+                                .font(.system(size: 26)).foregroundStyle(.white.opacity(0.2))
+                            Text("在 IHOR 创作后，点「保存到NAVI」")
+                                .font(.caption).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.3))
+                        }
+                        .frame(maxWidth: .infinity).padding(.top, 50)
+                    } else {
+                        ForEach(sortedPages) { page in
+                            PageCard(page: page) { selectedPage = page }
+                        }
                     }
-                    .frame(maxWidth: .infinity).padding(.top, 50)
-                } else {
-                    ForEach(sortedPages) { page in
-                        PageCard(page: page)
-                    }
+                    Color.clear.frame(height: 100)
                 }
-                Color.clear.frame(height: 100)
             }
+            .ignoresSafeArea(edges: .top)
+
+            // Fixed header — outside ScrollView, no gesture conflicts
+            HStack(alignment: .center) {
+                Text("NAVI")
+                    .font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
+                Spacer()
+                sortControl
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, safeTop + 8)
+            .padding(.bottom, 10)
+            .background(
+                LinearGradient(
+                    colors: [.black.opacity(0.65), .clear],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .ignoresSafeArea()
+            )
         }
-        .ignoresSafeArea(edges: .top)
+        .onAppear {
+            let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
+                .windows.first?.safeAreaInsets
+            safeTop = insets?.top ?? 50
+        }
+        .sheet(item: $selectedPage) { page in
+            PageDetailView(page: page).environmentObject(store)
+        }
     }
 
     private var sortControl: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             sortBtn("日期", mode: .date)
             sortBtn("收藏", mode: .favorites)
         }
@@ -560,35 +629,45 @@ struct NAVIView: View {
         .background(.white.opacity(0.08), in: Capsule())
     }
 
+    // Use onTapGesture instead of Button to avoid ScrollView gesture delay
     private func sortBtn(_ label: String, mode: NaviSortMode) -> some View {
-        Button { withAnimation(.easeInOut(duration: 0.2)) { sortMode = mode } } label: {
-            Text(label)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(sortMode == mode ? .black : .white.opacity(0.5))
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background {
-                    if sortMode == mode { Capsule().fill(.white) }
-                }
-        }
-        .buttonStyle(.plain)
+        Text(label)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(sortMode == mode ? .black : .white.opacity(0.5))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background {
+                if sortMode == mode { Capsule().fill(.white) }
+            }
+            .contentShape(Capsule())
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.2)) { sortMode = mode }
+            }
     }
 }
 
-// MARK: - PageCard (compact)
+// MARK: - PageCard
 
 struct PageCard: View {
     @EnvironmentObject var store: JournalStore
     let page: JournalPage
+    let onTap: () -> Void
 
-    private let cardW = sw - 32   // 16pt padding each side
+    private let cardW = sw - 32
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            heroBlock
-            openingQuoteBlock
-            ForEach(page.entries) { entry in
-                savedEntry(entry)
+            // Upper section — tap to open detail
+            VStack(alignment: .leading, spacing: 0) {
+                heroBlock
+                openingQuoteBlock
+                ForEach(page.entries) { entry in
+                    savedEntry(entry)
+                }
             }
+            .contentShape(Rectangle())
+            .onTapGesture { onTap() }
+
+            // Footer with action buttons — independent of card tap
             footerBlock
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -625,37 +704,34 @@ struct PageCard: View {
     }
 
     private var footerBlock: some View {
-        HStack {
-            Text(page.savedAt, style: .date)
+        HStack(spacing: 0) {
+            Text(minuteFmt.string(from: page.savedAt))
                 .font(.system(size: 10)).foregroundStyle(.white.opacity(0.2))
+                .padding(.leading, 12)
             Spacer()
-            // Favorite button
-            Button {
-                store.toggleFavorite(id: page.id)
-            } label: {
-                Image(systemName: page.isFavorited ? "star.fill" : "star")
-                    .font(.system(size: 13))
-                    .foregroundStyle(page.isFavorited ? .yellow : .white.opacity(0.3))
-            }
-            .buttonStyle(.plain)
-            .padding(.trailing, 6)
-            // Delete button
-            Button(role: .destructive) { store.deleteSaved(id: page.id) } label: {
-                Image(systemName: "trash").font(.system(size: 10)).foregroundStyle(.red.opacity(0.35))
-            }
+            // Favorite — 44 × 44 tap target
+            Image(systemName: page.isFavorited ? "star.fill" : "star")
+                .font(.system(size: 15))
+                .foregroundStyle(page.isFavorited ? .yellow : .white.opacity(0.35))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .onTapGesture { store.toggleFavorite(id: page.id) }
+            // Delete — 44 × 44 tap target
+            Image(systemName: "trash")
+                .font(.system(size: 13))
+                .foregroundStyle(.red.opacity(0.4))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .onTapGesture { store.deleteSaved(id: page.id) }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .frame(height: 44)
     }
 
     @ViewBuilder
     private func savedEntry(_ entry: ArtworkEntry) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             if !entry.imageNames.isEmpty {
-                FixedImageStrip(
-                    names: entry.imageNames,
-                    stripHeight: 90,
-                    containerWidth: cardW
-                )
+                FixedImageStrip(names: entry.imageNames, stripHeight: 90, containerWidth: cardW)
             }
             if !entry.category.isEmpty {
                 Text(entry.category)
@@ -674,6 +750,124 @@ struct PageCard: View {
             }
         }
         .padding(.top, 6)
+    }
+}
+
+// MARK: - PageDetailView
+
+struct PageDetailView: View {
+    @EnvironmentObject var store: JournalStore
+    @Environment(\.dismiss) private var dismiss
+    let page: JournalPage
+    @State private var safeTop: CGFloat = 50
+
+    var body: some View {
+        ZStack {
+            // Background image
+            Group {
+                if let img = store.uiImage(named: page.backgroundImageName) {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else { Color(white: 0.08) }
+            }
+            .ignoresSafeArea()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+
+            // Gradient
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.1), location: 0),
+                    .init(color: .black.opacity(0.5), location: 0.3),
+                    .init(color: .black.opacity(0.92), location: 0.6),
+                    .init(color: .black.opacity(0.98), location: 1.0)
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            // Full content scroll — no lineLimit on quotes
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: sh * 0.36)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(page.title)
+                            .font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
+                        Text("•").font(.title2).foregroundStyle(.white.opacity(0.45))
+                    }
+                    .padding(.horizontal, 20).padding(.bottom, 22)
+
+                    HStack(alignment: .top, spacing: 12) {
+                        Rectangle().fill(.white.opacity(0.3)).frame(width: 2).padding(.vertical, 2)
+                        Text(page.openingQuote)
+                            .font(.system(size: 16, design: .serif).italic())
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    .padding(.horizontal, 20).padding(.top, 20)
+
+                    ForEach(page.entries) { entry in
+                        detailEntry(entry)
+                    }
+
+                    Text(minuteFmt.string(from: page.savedAt))
+                        .font(.caption2).foregroundStyle(.white.opacity(0.25))
+                        .padding(.horizontal, 20).padding(.top, 24)
+
+                    Color.clear.frame(height: 60)
+                }
+            }
+            .ignoresSafeArea(edges: .top)
+
+            // Close button top-right
+            VStack {
+                HStack {
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .padding(10)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 16)
+                }
+                .padding(.top, safeTop + 8)
+                Spacer()
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
+                .windows.first?.safeAreaInsets
+            safeTop = insets?.top ?? 50
+        }
+    }
+
+    @ViewBuilder
+    private func detailEntry(_ entry: ArtworkEntry) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !entry.imageNames.isEmpty {
+                FixedImageStrip(names: entry.imageNames, stripHeight: 200, containerWidth: sw)
+            }
+            if !entry.category.isEmpty {
+                Text(entry.category)
+                    .font(.system(size: 14, weight: .light))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .frame(maxWidth: .infinity)
+            }
+            if !entry.quote.isEmpty {
+                HStack(alignment: .top, spacing: 12) {
+                    Rectangle().fill(.white.opacity(0.3)).frame(width: 2).padding(.vertical, 2)
+                    Text(entry.quote)
+                        .font(.system(size: 16, design: .serif).italic())
+                        .foregroundStyle(.white.opacity(0.85))
+                        // No lineLimit — show full text
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+        .padding(.top, 24)
     }
 }
 
