@@ -15,7 +15,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.artjournal.app
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "用于选择和替换作品图片"
+        INFOPLIST_FILE: Info.plist
         SWIFT_VERSION: "5.9"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"

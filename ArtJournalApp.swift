@@ -23,6 +23,7 @@ struct JournalPage: Identifiable, Codable {
     var openingQuote: String = "My soul should not remain silent here."
     var entries: [ArtworkEntry] = []
     var savedAt: Date = Date()
+    var isFavorited: Bool = false
 }
 
 private struct PersistedStore: Codable {
@@ -62,6 +63,12 @@ final class JournalStore: ObservableObject {
     }
 
     func deleteSaved(id: UUID) { saved.removeAll { $0.id == id } }
+
+    func toggleFavorite(id: UUID) {
+        if let idx = saved.firstIndex(where: { $0.id == id }) {
+            saved[idx].isFavorited.toggle()
+        }
+    }
 
     private func persist() {
         guard let d = try? JSONEncoder().encode(PersistedStore(draft: draft, savedPages: saved)) else { return }
@@ -113,7 +120,7 @@ struct FixedImageStrip: View {
     @EnvironmentObject var store: JournalStore
     let names: [String]
     let stripHeight: CGFloat
-    let containerWidth: CGFloat  // sw for IHOR, card width for NAVI
+    let containerWidth: CGFloat
 
     private func tileW(total: Int) -> CGFloat {
         switch total {
@@ -142,17 +149,19 @@ struct MainView: View {
     @EnvironmentObject var store: JournalStore
     @State private var tab = 0
     @State private var keyboardUp = false
+    @State private var safeBottom: CGFloat = 34
 
     var body: some View {
         ZStack(alignment: .bottom) {
             // Ambient background fills full screen including safe areas
             ambientColor.ignoresSafeArea()
 
-            // Content fills full screen (fix: .ignoresSafeArea on the Group)
+            // Content fills full screen
             Group {
                 if tab == 0 { IHORView() }
                 else { NAVIView() }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
 
             // Tab bar hides when keyboard is up
@@ -161,12 +170,19 @@ struct MainView: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
         .preferredColorScheme(.dark)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             withAnimation(.easeIn(duration: 0.2)) { keyboardUp = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             withAnimation(.easeOut(duration: 0.25)) { keyboardUp = false }
+        }
+        .onAppear {
+            let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
+                .windows.first?.safeAreaInsets
+            safeBottom = insets?.bottom ?? 34
         }
     }
 
@@ -186,7 +202,7 @@ struct MainView: View {
         .background(.black.opacity(0.55), in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.1)))
         .padding(.horizontal, 100)
-        .padding(.bottom, 42)
+        .padding(.bottom, max(safeBottom + 4, 24))
     }
 
     private func tabBtn(_ label: String, _ idx: Int) -> some View {
@@ -237,6 +253,7 @@ struct IHORView: View {
                 ],
                 startPoint: .top, endPoint: .bottom
             )
+            .frame(width: sw, height: sh)
 
             // 3. Scrollable content on top
             scrollContent
@@ -255,7 +272,8 @@ struct IHORView: View {
             .animation(.easeInOut(duration: 0.3), value: showToast)
             .allowsHitTesting(false)
         }
-        // 5. Toolbar (top right) — padded by actual safe area from UIKit
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // 5. Toolbar (top right)
         .overlay(alignment: .topTrailing) {
             toolbarButtons
                 .padding(.top, safeTop + 8)
@@ -434,7 +452,7 @@ struct EntryBlock: View {
             if !e.category.isEmpty || editing {
                 Group {
                     if editing {
-                        TextField("分类，例如 Nymph", text: Binding(
+                        TextField("O_O", text: Binding(
                             get: { store.draft.entries[i].category },
                             set: { store.draft.entries[i].category = $0 }
                         ))
@@ -482,15 +500,37 @@ struct EntryBlock: View {
 
 // MARK: - NAVIView
 
+enum NaviSortMode {
+    case date, favorites
+}
+
 struct NAVIView: View {
     @EnvironmentObject var store: JournalStore
+    @State private var sortMode: NaviSortMode = .date
+
+    private var sortedPages: [JournalPage] {
+        switch sortMode {
+        case .date:
+            return store.saved  // newest first (inserted at index 0)
+        case .favorites:
+            return store.saved.sorted { a, b in
+                if a.isFavorited != b.isFavorited { return a.isFavorited }
+                return a.savedAt > b.savedAt
+            }
+        }
+    }
 
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 18) {
-                Text("NAVI")
-                    .font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
-                    .padding(.horizontal, 20).padding(.top, 68)
+                // Header with sort control
+                HStack(alignment: .center) {
+                    Text("NAVI")
+                        .font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
+                    Spacer()
+                    sortControl
+                }
+                .padding(.horizontal, 20).padding(.top, 68)
 
                 if store.saved.isEmpty {
                     VStack(spacing: 10) {
@@ -501,7 +541,7 @@ struct NAVIView: View {
                     }
                     .frame(maxWidth: .infinity).padding(.top, 50)
                 } else {
-                    ForEach(store.saved) { page in
+                    ForEach(sortedPages) { page in
                         PageCard(page: page)
                     }
                 }
@@ -509,6 +549,28 @@ struct NAVIView: View {
             }
         }
         .ignoresSafeArea(edges: .top)
+    }
+
+    private var sortControl: some View {
+        HStack(spacing: 4) {
+            sortBtn("日期", mode: .date)
+            sortBtn("收藏", mode: .favorites)
+        }
+        .padding(3)
+        .background(.white.opacity(0.08), in: Capsule())
+    }
+
+    private func sortBtn(_ label: String, mode: NaviSortMode) -> some View {
+        Button { withAnimation(.easeInOut(duration: 0.2)) { sortMode = mode } } label: {
+            Text(label)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(sortMode == mode ? .black : .white.opacity(0.5))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background {
+                    if sortMode == mode { Capsule().fill(.white) }
+                }
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -529,6 +591,7 @@ struct PageCard: View {
             }
             footerBlock
         }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal, 16)
     }
@@ -540,9 +603,10 @@ struct PageCard: View {
                     Image(uiImage: img).resizable().scaledToFill()
                 } else { Rectangle().fill(Color(white: 0.14)) }
             }
-            .frame(height: 100).clipped()
+            .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100)
+            .clipped()
             LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 100)
+                .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100)
             VStack(alignment: .leading, spacing: 2) {
                 Text(page.title).font(.system(size: 15, weight: .bold)).foregroundStyle(.white).lineLimit(1)
                 Text("•").font(.caption2).foregroundStyle(.white.opacity(0.4))
@@ -565,6 +629,17 @@ struct PageCard: View {
             Text(page.savedAt, style: .date)
                 .font(.system(size: 10)).foregroundStyle(.white.opacity(0.2))
             Spacer()
+            // Favorite button
+            Button {
+                store.toggleFavorite(id: page.id)
+            } label: {
+                Image(systemName: page.isFavorited ? "star.fill" : "star")
+                    .font(.system(size: 13))
+                    .foregroundStyle(page.isFavorited ? .yellow : .white.opacity(0.3))
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 6)
+            // Delete button
             Button(role: .destructive) { store.deleteSaved(id: page.id) } label: {
                 Image(systemName: "trash").font(.system(size: 10)).foregroundStyle(.red.opacity(0.35))
             }
