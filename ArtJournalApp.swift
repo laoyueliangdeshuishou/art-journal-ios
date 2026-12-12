@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import Photos
 import UIKit
 import CoreGraphics
 
@@ -99,6 +100,25 @@ final class JournalStore: ObservableObject {
         drafts = list
         currentID = n.id
         return n.id
+    }
+
+    /// Renders the whole page (background, text, imported images) without any UI and saves it to Photos.
+    func saveToAlbum(_ page: JournalPage, completion: @escaping (Bool) -> Void) {
+        let renderer = ImageRenderer(content: ExportView(page: page).environmentObject(self))
+        renderer.scale = UIScreen.main.scale
+        renderer.proposedSize = ProposedViewSize(width: sw, height: nil)
+        guard let img = renderer.uiImage else { completion(false); return }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAsset(from: img)
+            }) { ok, _ in
+                DispatchQueue.main.async { completion(ok) }
+            }
+        }
     }
 
     private func persist() {
@@ -293,7 +313,7 @@ struct MainView: View {
     }
 }
 
-// MARK: - PageContent (shared by IHOR and NAVI detail)
+// MARK: - PageContent (shared by IHOR, NAVI detail and export)
 
 struct PageContent: View {
     @Binding var page: JournalPage
@@ -301,32 +321,48 @@ struct PageContent: View {
     let width: CGFloat
     let topInset: CGFloat
     var showDate: Bool = false
+    @State private var kb: CGFloat = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            titleSection
-            openingQuoteSection
-            ForEach(page.entries) { entry in
-                EntryBlock(page: $page, entryID: entry.id, editing: editing, width: width)
-            }
-            if editing {
-                Button {
-                    page.entries.append(ArtworkEntry())
-                } label: {
-                    Label("新增条目", systemImage: "plus.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.45))
-                        .padding(.horizontal, 20).padding(.top, 20)
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 0) {
+                titleSection
+                openingQuoteSection
+                ForEach(page.entries) { entry in
+                    EntryBlock(page: $page, entryID: entry.id, editing: editing, width: width) {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(entry.id, anchor: UnitPoint(x: 0.5, y: 0.25))
+                        }
+                    }
+                    .id(entry.id)
                 }
+                if editing {
+                    Button {
+                        page.entries.append(ArtworkEntry())
+                    } label: {
+                        Label("新增条目", systemImage: "plus.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.45))
+                            .padding(.horizontal, 20).padding(.top, 20)
+                    }
+                }
+                if showDate {
+                    Text(minuteFmt.string(from: page.savedAt))
+                        .font(.caption2).foregroundStyle(.white.opacity(0.25))
+                        .padding(.horizontal, 20).padding(.top, 24)
+                }
+                Color.clear.frame(height: 100 + kb)
             }
-            if showDate {
-                Text(minuteFmt.string(from: page.savedAt))
-                    .font(.caption2).foregroundStyle(.white.opacity(0.25))
-                    .padding(.horizontal, 20).padding(.top, 24)
-            }
-            Color.clear.frame(height: 100)
+            .frame(width: width, alignment: .leading)
         }
-        .frame(width: width, alignment: .leading)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
+            let f = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
+            let h: CGFloat = (f.minY >= UIScreen.main.bounds.height) ? 0 : f.height
+            withAnimation(.easeInOut(duration: 0.25)) { kb = h }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeInOut(duration: 0.25)) { kb = 0 }
+        }
     }
 
     private var titleSection: some View {
@@ -362,6 +398,43 @@ struct PageContent: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 20).padding(.top, 20)
+    }
+}
+
+// MARK: - ExportView (no UI, whole page as image)
+
+struct ExportView: View {
+    @EnvironmentObject var store: JournalStore
+    let page: JournalPage
+
+    var body: some View {
+        PageContent(page: .constant(page), editing: false, width: sw, topInset: sh * 0.38, showDate: false)
+            .frame(width: sw)
+            .frame(minHeight: sh, alignment: .top)
+            .background {
+                GeometryReader { g in
+                    ZStack {
+                        if let img = store.uiImage(named: page.backgroundImageName) {
+                            Image(uiImage: img).resizable().scaledToFill()
+                                .frame(width: g.size.width, height: g.size.height)
+                                .clipped()
+                        } else {
+                            Color(white: 0.08)
+                        }
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black.opacity(0.08), location: 0),
+                                .init(color: .black.opacity(0.45), location: 0.33),
+                                .init(color: .black.opacity(0.88), location: 0.56),
+                                .init(color: .black.opacity(0.97), location: 1.0)
+                            ],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                    }
+                    .frame(width: g.size.width, height: g.size.height)
+                }
+            }
+            .environment(\.colorScheme, .dark)
     }
 }
 
@@ -430,12 +503,22 @@ struct IHORPage: View {
 struct IHORView: View {
     @EnvironmentObject var store: JournalStore
     @State private var editing = false
+    @State private var pendingEdit = false
     @State private var bgPick: PhotosPickerItem?
     @State private var showToast = false
+    @State private var toastText = ""
     @State private var safeTop: CGFloat = 50
     @State private var pos: UUID? = nil
 
     private var curID: UUID { pos ?? store.currentID ?? store.drafts[0].id }
+
+    private func toast(_ text: String) {
+        toastText = text
+        showToast = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            withAnimation { showToast = false }
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -472,7 +555,7 @@ struct IHORView: View {
 
             VStack {
                 Spacer()
-                Text("已保存到 NAVI  ✓")
+                Text(toastText)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16).padding(.vertical, 8)
@@ -519,7 +602,8 @@ struct IHORView: View {
         .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
         .onChange(of: pos) { _, p in
             if let p { store.currentID = p }
-            editing = false
+            editing = pendingEdit
+            pendingEdit = false
         }
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
@@ -539,12 +623,16 @@ struct IHORView: View {
 
     private var toolbarButtons: some View {
         VStack(alignment: .trailing, spacing: 8) {
-            // 新建：在最上方新增一页，最多保留最近 3 页，上下翻页切换
+            // 新建：在最上方新增一页并直接进入编辑，最多保留最近 3 页
             Button {
                 dismissKeyboard()
                 editing = false
+                pendingEdit = true
                 let id = store.startNewDraft()
                 withAnimation(.easeInOut(duration: 0.3)) { pos = id }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    if pendingEdit { pendingEdit = false; editing = true }
+                }
             } label: { circleIcon("plus") }
             .buttonStyle(.plain)
 
@@ -554,14 +642,21 @@ struct IHORView: View {
             } label: { circleIcon("eye.slash", weight: .medium, dim: true) }
             .buttonStyle(.plain)
 
+            // 保存到相册（无UI整页图）
+            Button {
+                dismissKeyboard()
+                guard let p = store.drafts.first(where: { $0.id == curID }) else { return }
+                store.saveToAlbum(p) { ok in
+                    toast(ok ? "已保存到相册 ✓" : "保存失败，请允许添加照片权限")
+                }
+            } label: { circleIcon("square.and.arrow.down", weight: .medium) }
+            .buttonStyle(.plain)
+
             if editing {
                 Button {
                     dismissKeyboard()
                     store.saveToNavi(id: curID)
-                    showToast = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
-                        withAnimation { showToast = false }
-                    }
+                    toast("已保存到 NAVI ✓")
                 } label: {
                     Text("保存到NAVI")
                         .font(.caption.weight(.bold))
@@ -603,7 +698,9 @@ struct EntryBlock: View {
     let entryID: UUID
     let editing: Bool
     let width: CGFloat
+    var onFocusQuote: () -> Void = {}
     @State private var newPics: [PhotosPickerItem] = []
+    @FocusState private var quoteFocused: Bool
 
     private var idx: Int? { page.entries.firstIndex { $0.id == entryID } }
 
@@ -674,6 +771,7 @@ struct EntryBlock: View {
                     Group {
                         if editing {
                             TextField("条目引言", text: field(\.quote), axis: .vertical)
+                                .focused($quoteFocused)
                                 .font(.system(size: 16, design: .serif).italic()).foregroundStyle(.white.opacity(0.85)).tint(.white)
                         } else {
                             Text(e.quote)
@@ -697,6 +795,14 @@ struct EntryBlock: View {
         }
         .frame(width: width, alignment: .leading)
         .padding(.top, 18)
+        .onChange(of: quoteFocused) { _, f in
+            if f {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { onFocusQuote() }
+            }
+        }
+        .onChange(of: e.quote) { _, _ in
+            if quoteFocused { onFocusQuote() }
+        }
     }
 }
 
@@ -901,7 +1007,7 @@ struct PageCard: View {
     }
 }
 
-// MARK: - PageDetailView (editable, with hide button)
+// MARK: - PageDetailView (editable, hide button, swipe-left to exit, save to album)
 
 struct PageDetailView: View {
     @EnvironmentObject var store: JournalStore
@@ -911,6 +1017,8 @@ struct PageDetailView: View {
     @State private var hidden = false
     @State private var bgPick: PhotosPickerItem?
     @State private var safeTop: CGFloat = 50
+    @State private var showToast = false
+    @State private var toastText = ""
 
     private var page: JournalPage? { store.saved.first { $0.id == pageID } }
 
@@ -921,6 +1029,14 @@ struct PageDetailView: View {
                 if let i = store.saved.firstIndex(where: { $0.id == pageID }) { store.saved[i] = n }
             }
         )
+    }
+
+    private func toast(_ text: String) {
+        toastText = text
+        showToast = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            withAnimation { showToast = false }
+        }
     }
 
     var body: some View {
@@ -957,9 +1073,33 @@ struct PageDetailView: View {
                     topBar(w: w)
                         .transition(.opacity)
                 }
+
+                VStack {
+                    Spacer()
+                    Text(toastText)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.bottom, 60)
+                }
+                .frame(width: w, height: h)
+                .opacity(showToast ? 1 : 0)
+                .animation(.easeInOut(duration: 0.3), value: showToast)
+                .allowsHitTesting(false)
             }
             .frame(width: w, height: h)
             .clipped()
+            // 左滑退出
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 30)
+                    .onEnded { v in
+                        if v.translation.width < -80 && abs(v.translation.height) < 70 {
+                            dismissKeyboard()
+                            dismiss()
+                        }
+                    }
+            )
         }
         .ignoresSafeArea()
         .background(Color.black)
@@ -1008,15 +1148,6 @@ struct PageDetailView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 8) {
-                Button { dismissKeyboard(); dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .bold))
-                        .padding(10)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-
                 // 隐藏界面按钮：双击屏幕恢复
                 Button {
                     dismissKeyboard()
@@ -1028,6 +1159,22 @@ struct PageDetailView: View {
                         .padding(9)
                         .background(.ultraThinMaterial, in: Circle())
                         .foregroundStyle(Color.white.opacity(0.6))
+                }
+                .buttonStyle(.plain)
+
+                // 保存到相册（无UI整页图）
+                Button {
+                    dismissKeyboard()
+                    guard let p = page else { return }
+                    store.saveToAlbum(p) { ok in
+                        toast(ok ? "已保存到相册 ✓" : "保存失败，请允许添加照片权限")
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(9)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
 
