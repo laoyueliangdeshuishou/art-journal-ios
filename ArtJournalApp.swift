@@ -1,6 +1,8 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import CoreGraphics
+
 @main
 struct ArtJournalApp: App {
     @StateObject private var store = JournalStore()
@@ -38,11 +40,14 @@ final class JournalStore: ObservableObject {
 
     private let key = "art-journal-v2"
     private var isLoading = false
+
     private var folder: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
-    init() { load() }
+    init() {
+        load()
+    }
 
     func image(named name: String?) -> UIImage? {
         guard let name else { return nil }
@@ -52,6 +57,7 @@ final class JournalStore: ObservableObject {
     func saveImageData(_ data: Data) -> String? {
         guard let image = UIImage(data: data),
               let jpeg = image.jpegData(compressionQuality: 0.88) else { return nil }
+
         let name = UUID().uuidString + ".jpg"
         do {
             try jpeg.write(to: folder.appendingPathComponent(name), options: .atomic)
@@ -76,6 +82,7 @@ final class JournalStore: ObservableObject {
 
     private func save() {
         guard !isLoading else { return }
+
         let state = SavedState(
             title: title,
             quote: quote,
@@ -89,6 +96,7 @@ final class JournalStore: ObservableObject {
     private func load() {
         guard let data = UserDefaults.standard.data(forKey: key),
               let state = try? JSONDecoder().decode(SavedState.self, from: data) else { return }
+
         isLoading = true
         title = state.title
         quote = state.quote
@@ -96,10 +104,8 @@ final class JournalStore: ObservableObject {
         artworks = state.artworks
         isLoading = false
     }
-}
-
-struct MainView: View {
-    @StateObject private var store = JournalStore()
+    struct MainView: View {
+    @EnvironmentObject private var store: JournalStore
     @State private var selectedTab = 0
 
     var body: some View {
@@ -113,7 +119,6 @@ struct MainView: View {
                     NAVIView()
                 }
             }
-            .environmentObject(store)
 
             HStack(spacing: 8) {
                 tabButton("IHOR", index: 0)
@@ -166,17 +171,22 @@ struct IHORView: View {
                 header
 
                 HStack {
-                    Text("浣滃搧").font(.caption.weight(.bold)).tracking(2)
+                    Text("作品")
+                        .font(.caption.weight(.bold))
+                        .tracking(2)
+
                     Spacer()
-                    Button(isEditing ? "瀹屾垚" : "缂栬緫") {
+
+                    Button(isEditing ? "完成" : "编辑") {
                         isEditing.toggle()
                     }
                     .buttonStyle(.bordered)
+
                     Button {
                         store.addArtwork()
                         isEditing = true
                     } label: {
-                        Label("鏂板", systemImage: "plus")
+                        Label("新增", systemImage: "plus")
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -199,9 +209,12 @@ struct IHORView: View {
         ZStack(alignment: .bottomLeading) {
             Group {
                 if let image = store.image(named: store.backgroundName) {
-                    Image(uiImage: image).resizable().scaledToFill()
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
                 } else {
-                    Rectangle().fill(.white.opacity(0.08))
+                    Rectangle()
+                        .fill(.white.opacity(0.08))
                         .overlay {
                             Image(systemName: "photo")
                                 .font(.largeTitle)
@@ -220,12 +233,15 @@ struct IHORView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 if isEditing {
-                    TextField("鏍囬", text: $store.title)
+                    TextField("标题", text: $store.title)
                         .font(.system(size: 30, weight: .bold))
-                    TextField("寮曡█", text: $store.quote, axis: .vertical)
+
+                    TextField("引言", text: $store.quote, axis: .vertical)
                         .font(.system(size: 17, design: .serif).italic())
                 } else {
-                    Text(store.title).font(.system(size: 30, weight: .bold))
+                    Text(store.title)
+                        .font(.system(size: 30, weight: .bold))
+
                     Text(store.quote)
                         .font(.system(size: 17, design: .serif).italic())
                         .foregroundStyle(.white.opacity(0.75))
@@ -233,7 +249,7 @@ struct IHORView: View {
 
                 if isEditing {
                     PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                        Label("鏇存崲椤堕儴鑳屾櫙鍥�", systemImage: "photo")
+                        Label("更换顶部背景图", systemImage: "photo")
                             .font(.subheadline.weight(.medium))
                             .padding(10)
                             .background(.ultraThinMaterial, in: Capsule())
@@ -255,7 +271,6 @@ struct IHORView: View {
         .padding(.top, 8)
     }
 }
-
 struct ArtworkEditorCard: View {
     @EnvironmentObject private var store: JournalStore
     @State var artwork: Artwork
@@ -269,10 +284,16 @@ struct ArtworkEditorCard: View {
             ZStack(alignment: .bottomTrailing) {
                 Group {
                     if let image = store.image(named: artwork.imageName) {
-                        Image(uiImage: image).resizable().scaledToFill()
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
                     } else {
-                        Rectangle().fill(.white.opacity(0.08))
-                            .overlay(Image(systemName: "photo").foregroundStyle(.white.opacity(0.4)))
+                        Rectangle()
+                            .fill(.white.opacity(0.08))
+                            .overlay {
+                                Image(systemName: "photo")
+                                    .foregroundStyle(.white.opacity(0.4))
+                            }
                     }
                 }
                 .frame(height: 210)
@@ -281,7 +302,7 @@ struct ArtworkEditorCard: View {
 
                 if isEditing {
                     PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                        Label("閫夊浘", systemImage: "photo")
+                        Label("选图", systemImage: "photo")
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
@@ -300,32 +321,34 @@ struct ArtworkEditorCard: View {
             }
 
             if isEditing {
-                TextField("浣滃搧鍚嶇О锛屼緥濡� Nymph", text: $artwork.category)
+                TextField("作品分类，例如 Nymph", text: $artwork.category)
                     .font(.caption.weight(.medium))
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: artwork.category) { _, _ in onChange(artwork) }
 
-                TextField("浣滃搧鏍囬", text: $artwork.title)
+                TextField("作品标题", text: $artwork.title)
                     .font(.headline)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: artwork.title) { _, _ in onChange(artwork) }
 
-                TextField("浣滃搧鏂囧瓧", text: $artwork.quote, axis: .vertical)
+                TextField("作品文字", text: $artwork.quote, axis: .vertical)
                     .font(.subheadline.italic())
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: artwork.quote) { _, _ in onChange(artwork) }
 
                 Button(role: .destructive, action: onDelete) {
-                    Label("鍒犻櫎浣滃搧", systemImage: "trash")
+                    Label("删除作品", systemImage: "trash")
                 }
             } else {
                 Text(artwork.category)
                     .frame(maxWidth: .infinity)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.65))
+
                 if !artwork.title.isEmpty {
                     Text(artwork.title).font(.headline)
                 }
+
                 if !artwork.quote.isEmpty {
                     Text(artwork.quote)
                         .font(.subheadline.italic())
@@ -350,7 +373,7 @@ struct NAVIView: View {
         NavigationStack {
             List {
                 if store.artworks.isEmpty {
-                    Text("杩樻病鏈夋敹钘忋€傚埌 IHOR 鏂板浣滃搧骞跺～鍐欏垎绫汇€�")
+                    Text("还没有收藏。到 IHOR 新增作品并填写分类。")
                         .foregroundStyle(.secondary)
                 }
 
@@ -370,12 +393,15 @@ struct NAVIView: View {
                                     RoundedRectangle(cornerRadius: 10)
                                         .fill(.white.opacity(0.08))
                                         .frame(width: 72, height: 60)
-                                        .overlay(Image(systemName: "photo"))
+                                        .overlay {
+                                            Image(systemName: "photo")
+                                        }
                                 }
 
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(artwork.title.isEmpty ? artwork.category : artwork.title)
                                         .font(.headline)
+
                                     Text(artwork.quote)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -405,10 +431,15 @@ extension Color {
         let x = cgImage.width / 2
         let y = cgImage.height / 2
         let offset = y * cgImage.bytesPerRow + x * 4
+
         let r = Double(bytes[offset]) / 255
         let g = Double(bytes[offset + 1]) / 255
         let b = Double(bytes[offset + 2]) / 255
 
-        return Color(red: r * 0.28, green: g * 0.28, blue: b * 0.28)
+        return Color(
+            red: r * 0.28,
+            green: g * 0.28,
+            blue: b * 0.28
+        )
     }
 }
