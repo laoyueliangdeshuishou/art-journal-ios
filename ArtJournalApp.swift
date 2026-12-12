@@ -3,6 +3,7 @@ import PhotosUI
 import Photos
 import UIKit
 import CoreGraphics
+import UniformTypeIdentifiers
 
 // MARK: - Screen constants (read from the active window scene, not UIScreen.main)
 private var screenBounds: CGRect {
@@ -39,12 +40,45 @@ struct JournalPage: Identifiable, Codable {
     var entries: [ArtworkEntry] = []
     var savedAt: Date = Date()
     var isFavorited: Bool = false
+
+    var allImageNames: [String] {
+        var names: [String] = []
+        if let b = backgroundImageName { names.append(b) }
+        for e in entries { names.append(contentsOf: e.imageNames) }
+        return names
+    }
+
+    func matches(_ q: String) -> Bool {
+        let t = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return true }
+        if title.localizedCaseInsensitiveContains(t) || openingQuote.localizedCaseInsensitiveContains(t) { return true }
+        return entries.contains {
+            $0.category.localizedCaseInsensitiveContains(t) || $0.quote.localizedCaseInsensitiveContains(t)
+        }
+    }
 }
 
 private struct PersistedStore: Codable {
     var draft: JournalPage
     var savedPages: [JournalPage]
     var history: [JournalPage]? = nil
+}
+
+private struct BackupFile: Codable {
+    var store: PersistedStore
+    var images: [String: Data]
+}
+
+struct UndoAction: Identifiable {
+    let id = UUID()
+    let message: String
+    let imageNames: Set<String>
+    let restore: () -> Void
+}
+
+struct BackupItem: Identifiable {
+    let id = UUID()
+    let url: URL
 }
 
 // MARK: - Store
@@ -56,10 +90,12 @@ final class JournalStore: ObservableObject {
     @Published var saved: [JournalPage] = [] { didSet { guard !loading else { return }; persist() } }
     @Published var currentID: UUID? = nil   // session-only
     @Published var uiHidden = false         // session-only, not persisted
+    @Published var undo: UndoAction? = nil  // session-only
 
     private let legacyKey = "artjournal-v3"
     private var loading = false
     private var saveTask: Task<Void, Never>? = nil
+    private var undoTask: Task<Void, Never>? = nil
     private let imageCache = NSCache<NSString, UIImage>()
 
     var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
@@ -72,7 +108,6 @@ final class JournalStore: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.writeNow() }
         }
-        // Clean up images nobody references any more (older than 60s so fresh imports are never touched)
         cleanupOrphans()
     }
 
@@ -116,8 +151,6 @@ final class JournalStore: ObservableObject {
         saved.insert(p, at: 0)
     }
 
-    func deleteSaved(id: UUID) { saved.removeAll { $0.id == id } }
-
     func toggleFavorite(id: UUID) {
         if let idx = saved.firstIndex(where: { $0.id == id }) {
             saved[idx].isFavorited.toggle()
@@ -133,6 +166,57 @@ final class JournalStore: ObservableObject {
         drafts = list
         currentID = n.id
         return n.id
+    }
+
+    // MARK: Delete + undo
+
+    func registerUndo(_ message: String, imageNames: [String], restore: @escaping () -> Void) {
+        undoTask?.cancel()
+        undo = UndoAction(message: message, imageNames: Set(imageNames), restore: restore)
+        undoTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if Task.isCancelled { return }
+            self?.undo = nil
+            self?.cleanupOrphans()
+        }
+    }
+
+    func performUndo() {
+        undoTask?.cancel()
+        let a = undo
+        undo = nil
+        a?.restore()
+    }
+
+    func deleteSaved(id: UUID) {
+        guard let i = saved.firstIndex(where: { $0.id == id }) else { return }
+        let page = saved[i]
+        saved.remove(at: i)
+        registerUndo("已删除", imageNames: page.allImageNames) { [weak self] in
+            guard let self else { return }
+            var list = self.saved
+            list.insert(page, at: min(i, list.count))
+            self.saved = list
+        }
+    }
+
+    /// Deletes a whole IHOR page. If it was the only page, a blank page replaces it. Returns the page id to show next.
+    func deleteDraft(id: UUID) -> UUID {
+        guard let i = drafts.firstIndex(where: { $0.id == id }) else { return currentID ?? drafts[0].id }
+        let oldDrafts = drafts
+        let oldCurrent = currentID
+        var list = drafts
+        let removed = list.remove(at: i)
+        if list.isEmpty { list = [JournalPage()] }
+        drafts = list
+        let target = list[min(i, list.count - 1)].id
+        currentID = target
+        registerUndo("已删除页面", imageNames: removed.allImageNames) { [weak self] in
+            guard let self else { return }
+            self.drafts = oldDrafts
+            self.currentID = oldCurrent
+        }
+        return target
     }
 
     /// Renders the page exactly as seen with the UI hidden (no date). Used by save-to-album and share.
@@ -157,6 +241,43 @@ final class JournalStore: ObservableObject {
                 DispatchQueue.main.async { completion(ok) }
             }
         }
+    }
+
+    // MARK: Backup
+
+    func exportBackup() -> URL? {
+        writeNow()
+        var images: [String: Data] = [:]
+        for name in referencedImageNames(includeUndo: false) {
+            if let d = try? Data(contentsOf: folder.appendingPathComponent(name)) { images[name] = d }
+        }
+        let payload = PersistedStore(draft: drafts[0], savedPages: saved, history: Array(drafts.dropFirst()))
+        let backup = BackupFile(store: payload, images: images)
+        guard let data = try? JSONEncoder().encode(backup) else { return nil }
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmm"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ArtJournal-\(f.string(from: Date())).artjournal")
+        do { try data.write(to: url, options: .atomic) } catch { return nil }
+        return url
+    }
+
+    /// Replaces all current content with the backup.
+    func importBackup(from url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let d = try? Data(contentsOf: url),
+              let b = try? JSONDecoder().decode(BackupFile.self, from: d) else { return false }
+        for (name, data) in b.images {
+            try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
+        }
+        imageCache.removeAllObjects()
+        undoTask?.cancel()
+        undo = nil
+        drafts = Array(([b.store.draft] + (b.store.history ?? [])).prefix(3))
+        saved = b.store.savedPages
+        currentID = drafts.first?.id
+        writeNow()
+        return true
     }
 
     // MARK: Persistence (JSON file, debounced 0.5s)
@@ -199,12 +320,10 @@ final class JournalStore: ObservableObject {
 
     // MARK: Orphan image cleanup
 
-    private func referencedImageNames() -> Set<String> {
+    private func referencedImageNames(includeUndo: Bool = true) -> Set<String> {
         var names = Set<String>()
-        for p in drafts + saved {
-            if let b = p.backgroundImageName { names.insert(b) }
-            for e in p.entries { e.imageNames.forEach { names.insert($0) } }
-        }
+        for p in drafts + saved { p.allImageNames.forEach { names.insert($0) } }
+        if includeUndo, let u = undo { names.formUnion(u.imageNames) }
         return names
     }
 
@@ -273,6 +392,35 @@ struct ActivityView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - Undo banner
+
+struct UndoBanner: View {
+    @EnvironmentObject var store: JournalStore
+    var bottom: CGFloat = 110
+
+    var body: some View {
+        VStack {
+            Spacer()
+            if let u = store.undo {
+                HStack(spacing: 14) {
+                    Text(u.message).font(.caption.weight(.semibold))
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) { store.performUndo() }
+                    } label: {
+                        Text("撤销").font(.caption.weight(.bold)).foregroundStyle(.yellow)
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, bottom)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: store.undo?.id)
+    }
 }
 
 // MARK: - AdaptiveImageTile
@@ -355,6 +503,8 @@ struct MainView: View {
                 tabBar
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
             }
+
+            UndoBanner(bottom: max(safeBottom, 20) + 70)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
@@ -621,6 +771,7 @@ struct IHORView: View {
     @State private var toastText = ""
     @State private var safeTop: CGFloat = 50
     @State private var pos: UUID? = nil
+    @State private var confirmDelete = false
 
     private var curID: UUID { pos ?? store.currentID ?? store.drafts[0].id }
 
@@ -712,10 +863,26 @@ struct IHORView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
+        .confirmationDialog("删除整个页面？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                dismissKeyboard()
+                editing = false
+                pendingEdit = false
+                let next = store.deleteDraft(id: curID)
+                withAnimation(.easeInOut(duration: 0.3)) { pos = next }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除后 6 秒内可以撤销")
+        }
         .onChange(of: pos) { _, p in
             if let p { store.currentID = p }
             editing = pendingEdit
             pendingEdit = false
+        }
+        .onChange(of: store.currentID) { _, id in
+            // follows undo / import so the scroll position stays in sync
+            if let id, id != pos { pos = id }
         }
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
@@ -725,12 +892,12 @@ struct IHORView: View {
         }
     }
 
-    private func circleIcon(_ name: String, weight: Font.Weight = .bold, dim: Bool = false) -> some View {
+    private func circleIcon(_ name: String, weight: Font.Weight = .bold, dim: Bool = false, tint: Color? = nil) -> some View {
         Image(systemName: name)
             .font(.system(size: 12, weight: weight))
             .padding(9)
             .background(.ultraThinMaterial, in: Circle())
-            .foregroundStyle(dim ? Color.white.opacity(0.6) : Color.white)
+            .foregroundStyle(tint ?? (dim ? Color.white.opacity(0.6) : Color.white))
     }
 
     private var toolbarButtons: some View {
@@ -762,6 +929,13 @@ struct IHORView: View {
                     toast(ok ? "已保存到相册 ✓" : "保存失败，请允许添加照片权限")
                 }
             } label: { circleIcon("square.and.arrow.down", weight: .medium) }
+            .buttonStyle(.plain)
+
+            // 删除整个页面
+            Button {
+                dismissKeyboard()
+                confirmDelete = true
+            } label: { circleIcon("trash", weight: .medium, tint: Color(red: 1.0, green: 0.4, blue: 0.4)) }
             .buttonStyle(.plain)
 
             if editing {
@@ -829,6 +1003,18 @@ struct EntryBlock: View {
 
     var body: some View {
         if let i = idx { entryContent(i: i) }
+    }
+
+    private func deleteEntry(at i: Int) {
+        guard i < page.entries.count else { return }
+        let removed = page.entries[i]
+        page.entries.remove(at: i)
+        let binding = $page
+        store.registerUndo("已删除条目", imageNames: removed.imageNames) {
+            var p = binding.wrappedValue
+            p.entries.insert(removed, at: min(i, p.entries.count))
+            binding.wrappedValue = p
+        }
     }
 
     @ViewBuilder
@@ -899,7 +1085,7 @@ struct EntryBlock: View {
 
             if editing {
                 Button(role: .destructive) {
-                    page.entries.removeAll { $0.id == entryID }
+                    deleteEntry(at: i)
                 } label: {
                     Label("删除此条目", systemImage: "trash")
                         .font(.caption).foregroundStyle(.red.opacity(0.55))
@@ -933,17 +1119,48 @@ struct NAVIView: View {
     @State private var selectedPage: JournalPage? = nil
     @State private var shareItem: ShareItem? = nil
     @State private var safeTop: CGFloat = 50
+    @State private var searchText = ""
+    @State private var backupItem: BackupItem? = nil
+    @State private var confirmImport = false
+    @State private var showImporter = false
+    @State private var backupMessage: String? = nil
 
     private var sortedPages: [JournalPage] {
+        let base: [JournalPage]
         switch sortMode {
         case .date:
-            return store.saved.sorted {
+            base = store.saved.sorted {
                 dateAscending ? $0.savedAt < $1.savedAt : $0.savedAt > $1.savedAt
             }
         case .favorites:
             // Only starred pages, newest first
-            return store.saved.filter { $0.isFavorited }.sorted { $0.savedAt > $1.savedAt }
+            base = store.saved.filter { $0.isFavorited }.sorted { $0.savedAt > $1.savedAt }
         }
+        return base.filter { $0.matches(searchText) }
+    }
+
+    private var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.4))
+            TextField("搜索标题、引言、条目", text: $searchText)
+                .font(.system(size: 14)).foregroundStyle(.white).tint(.white)
+                .submitLabel(.search)
+            if !searchText.isEmpty {
+                Button { searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14)).foregroundStyle(.white.opacity(0.4))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .background(.white.opacity(0.08), in: Capsule())
+        .padding(.horizontal, 16)
     }
 
     var body: some View {
@@ -952,28 +1169,32 @@ struct NAVIView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Color.clear.frame(height: safeTop + 56)
 
+                    searchField
+
                     if sortedPages.isEmpty {
                         VStack(spacing: 10) {
-                            Image(systemName: sortMode == .favorites ? "star" : "bookmark")
+                            Image(systemName: isSearching ? "magnifyingglass" : (sortMode == .favorites ? "star" : "bookmark"))
                                 .font(.system(size: 26)).foregroundStyle(.white.opacity(0.2))
-                            Text(sortMode == .favorites ? "还没有星标内容" : "在 IHOR 创作后，点「保存到NAVI」")
+                            Text(isSearching ? "没有匹配的内容" : (sortMode == .favorites ? "还没有星标内容" : "在 IHOR 创作后，点「保存到NAVI」"))
                                 .font(.caption).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.3))
                         }
                         .frame(maxWidth: .infinity).padding(.top, 50)
                     } else {
                         ForEach(sortedPages) { page in
-                            PageCard(page: page, onTap: { selectedPage = page }, onShare: { sharePage(page) })
+                            PageCard(page: page, onTap: { dismissKeyboard(); selectedPage = page }, onShare: { sharePage(page) })
                         }
                     }
                     Color.clear.frame(height: 100)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .ignoresSafeArea(edges: .top)
 
-            HStack(alignment: .center) {
+            HStack(alignment: .center, spacing: 10) {
                 Text("NAVI")
                     .font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
                 Spacer()
+                backupMenu
                 sortControl
             }
             .padding(.horizontal, 20)
@@ -986,6 +1207,9 @@ struct NAVIView: View {
                 )
                 .ignoresSafeArea()
             )
+            .sheet(item: $backupItem) { item in
+                ActivityView(items: [item.url])
+            }
         }
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
@@ -997,6 +1221,47 @@ struct NAVIView: View {
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.image])
+        }
+        .alert("导入备份会覆盖当前所有内容", isPresented: $confirmImport) {
+            Button("选择备份文件", role: .destructive) { showImporter = true }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("建议先导出一份当前内容的备份。")
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data]) { result in
+            switch result {
+            case .success(let url):
+                backupMessage = store.importBackup(from: url) ? "导入成功" : "导入失败：不是有效的备份文件"
+            case .failure:
+                backupMessage = "导入失败"
+            }
+        }
+        .alert(backupMessage ?? "", isPresented: Binding(
+            get: { backupMessage != nil },
+            set: { if !$0 { backupMessage = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        }
+    }
+
+    private var backupMenu: some View {
+        Menu {
+            Button {
+                if let url = store.exportBackup() {
+                    backupItem = BackupItem(url: url)
+                } else {
+                    backupMessage = "导出失败"
+                }
+            } label: { Label("导出备份", systemImage: "square.and.arrow.up") }
+            Button {
+                confirmImport = true
+            } label: { Label("导入备份", systemImage: "square.and.arrow.down") }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white.opacity(0.7))
+                .frame(width: 32, height: 32)
+                .background(.white.opacity(0.08), in: Circle())
         }
     }
 
@@ -1138,7 +1403,7 @@ struct PageCard: View {
                 .foregroundStyle(.red.opacity(0.4))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-                .onTapGesture { store.deleteSaved(id: page.id) }
+                .onTapGesture { withAnimation { store.deleteSaved(id: page.id) } }
         }
         .frame(height: 44)
     }
@@ -1251,6 +1516,9 @@ struct PageDetailView: View {
                 .opacity(showToast ? 1 : 0)
                 .animation(.easeInOut(duration: 0.3), value: showToast)
                 .allowsHitTesting(false)
+
+                UndoBanner(bottom: 100)
+                    .frame(width: w, height: h)
             }
             .frame(width: w, height: h)
             .clipped()
