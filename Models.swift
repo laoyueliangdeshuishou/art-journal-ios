@@ -3,6 +3,7 @@ import UIKit
 import CoreGraphics
 
 // MARK: - Screen constants (read from the active window scene, not UIScreen.main)
+
 var screenBounds: CGRect {
     (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds ?? UIScreen.main.bounds
 }
@@ -153,10 +154,12 @@ extension JournalPage {
 }
 
 struct PersistedStore: Codable {
-    var schemaVersion: Int? = 2
+    var schemaVersion: Int? = 3
     var draft: JournalPage
     var savedPages: [JournalPage]
     var history: [JournalPage]? = nil
+    // 回收站（旧存档没有这个字段，解码时为 nil）
+    var trash: [TrashItem]? = nil
 }
 
 struct UndoAction: Identifiable {
@@ -164,6 +167,13 @@ struct UndoAction: Identifiable {
     let message: String
     let imageNames: Set<String>
     let restore: () -> Void
+}
+
+/// 删除的内容先进回收站，可随时恢复；图片在被彻底删除前不会被孤儿清理掉。
+struct TrashItem: Identifiable, Codable {
+    var id = UUID()
+    var page: JournalPage
+    var deletedAt: Date = Date()
 }
 
 struct FullscreenImage: Identifiable {
