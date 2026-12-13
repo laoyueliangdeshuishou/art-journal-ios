@@ -72,11 +72,14 @@ struct JournalPage: Identifiable, Codable {
     var quoteSize: Double = 16
     var quoteAlignment: String = "leading"  // leading / center / trailing
 
+    // 新增：记录这份存档来自哪个草稿，重复保存时用来去重
+    var savedCopyOf: UUID? = nil
+
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case id, backgroundImageName, title, openingQuote, entries, savedAt, isFavorited
-        case overlayOpacity, quoteFontKey, quoteSize, quoteAlignment
+        case overlayOpacity, quoteFontKey, quoteSize, quoteAlignment, savedCopyOf
     }
 
     init(from decoder: Decoder) throws {
@@ -92,6 +95,7 @@ struct JournalPage: Identifiable, Codable {
         quoteFontKey = try c.decodeIfPresent(String.self, forKey: .quoteFontKey) ?? "serif"
         quoteSize = try c.decodeIfPresent(Double.self, forKey: .quoteSize) ?? 16
         quoteAlignment = try c.decodeIfPresent(String.self, forKey: .quoteAlignment) ?? "leading"
+        savedCopyOf = try c.decodeIfPresent(UUID.self, forKey: .savedCopyOf)
     }
 
     var allImageNames: [String] {
@@ -146,6 +150,7 @@ extension JournalPage {
 }
 
 private struct PersistedStore: Codable {
+    var schemaVersion: Int? = 2
     var draft: JournalPage
     var savedPages: [JournalPage]
     var history: [JournalPage]? = nil
@@ -173,6 +178,11 @@ final class JournalStore: ObservableObject {
     @Published var currentID: UUID? = nil   // session-only
     @Published var uiHidden = false         // session-only, not persisted
     @Published var undo: UndoAction? = nil  // session-only
+
+    // 数据安全提示（不持久化）
+    @Published var storageError: String? = nil   // 写盘失败
+    @Published var loadNotice: String? = nil     // 存档读取失败、已备份
+    @Published var droppedDraft: JournalPage? = nil  // 因超过 3 页被挤掉的草稿
 
     private let legacyKey = "artjournal-v3"
     private var loading = false
@@ -227,9 +237,11 @@ final class JournalStore: ObservableObject {
         return name
     }
 
+    /// 同一草稿再次保存时替换旧副本，不会产生重复条目。
     func saveToNavi(id: UUID) {
         guard var p = drafts.first(where: { $0.id == id }) else { return }
-        p.savedAt = Date(); p.id = UUID(); p.isFavorited = false
+        p.savedAt = Date(); p.id = UUID(); p.isFavorited = false; p.savedCopyOf = id
+        saved.removeAll { $0.savedCopyOf == id }
         saved.insert(p, at: 0)
     }
 
@@ -240,11 +252,15 @@ final class JournalStore: ObservableObject {
     }
 
     /// Adds a blank page on top, keeps only the latest 3. Returns the new page id.
+    /// 被挤掉的那一页放在 droppedDraft 里，交给界面提示，不静默丢弃。
     func startNewDraft() -> UUID {
         let n = JournalPage()
         var list = drafts
         list.insert(n, at: 0)
-        if list.count > 3 { list = Array(list.prefix(3)) }
+        if list.count > 3 {
+            droppedDraft = list[3]
+            list = Array(list.prefix(3))
+        }
         drafts = list
         currentID = n.id
         return n.id
@@ -339,9 +355,16 @@ final class JournalStore: ObservableObject {
 
     func writeNow() {
         saveTask?.cancel()
+        if drafts.isEmpty { drafts = [JournalPage()] }
         let payload = PersistedStore(draft: drafts[0], savedPages: saved, history: Array(drafts.dropFirst()))
-        guard let d = try? JSONEncoder().encode(payload) else { return }
-        try? d.write(to: dataURL, options: .atomic)
+        do {
+            let d = try JSONEncoder().encode(payload)
+            try d.write(to: dataURL, options: .atomic)
+            if storageError != nil { storageError = nil }
+        } catch {
+            // 存储满了或文件被锁等情况，不再静默失败
+            storageError = "保存失败：\(error.localizedDescription)"
+        }
     }
 
     private func load() {
@@ -353,10 +376,20 @@ final class JournalStore: ObservableObject {
             data = legacy
             migrated = true
         }
-        guard let d = data,
-              let s = try? JSONDecoder().decode(PersistedStore.self, from: d) else { return }
-        drafts = Array(([s.draft] + (s.history ?? [])).prefix(3))
-        saved = s.savedPages
+        guard let d = data else { return }
+        do {
+            let s = try JSONDecoder().decode(PersistedStore.self, from: d)
+            let all = [s.draft] + (s.history ?? [])
+            drafts = Array(all.prefix(3))
+            saved = s.savedPages
+        } catch {
+            // 解码失败：先把原文件另存一份，绝不覆盖，再以空白页继续
+            let stamp = Int(Date().timeIntervalSince1970)
+            let backupName = "journal-data-backup-\(stamp).json"
+            try? FileManager.default.copyItem(at: dataURL, to: folder.appendingPathComponent(backupName))
+            loadNotice = "读取存档失败，原数据已备份为 \(backupName)"
+            return
+        }
         if migrated {
             writeNow()
             UserDefaults.standard.removeObject(forKey: legacyKey)
@@ -591,6 +624,7 @@ struct MainView: View {
     @State private var tab = 0
     @State private var keyboardUp = false
     @State private var safeBottom: CGFloat = 34
+    @State private var safeTop: CGFloat = 50
     @Namespace private var pill
 
     var body: some View {
@@ -619,6 +653,7 @@ struct MainView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
+        .overlay(alignment: .top) { storageBanner }
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: keyboardUp)
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: store.uiHidden)
         .preferredColorScheme(.dark)
@@ -635,6 +670,42 @@ struct MainView: View {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
                 .windows.first?.safeAreaInsets
             safeBottom = insets?.bottom ?? 34
+            safeTop = insets?.top ?? 50
+        }
+    }
+
+    // 读取/写入存档出错时的可见提示，点一下关闭
+    @ViewBuilder
+    private var storageBanner: some View {
+        if let msg = store.loadNotice ?? store.storageError {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.yellow)
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .padding(.top, 2)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, safeTop + 6)
+            .onTapGesture {
+                store.loadNotice = nil
+                store.storageError = nil
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .animation(.easeInOut(duration: 0.25), value: store.loadNotice)
         }
     }
 
@@ -1051,6 +1122,10 @@ struct IHORView: View {
                 editing = false
                 pendingEdit = true
                 let id = store.startNewDraft()
+                if store.droppedDraft != nil {
+                    store.droppedDraft = nil
+                    toast("只保留最近 3 页，最早一页已移除")
+                }
                 withAnimation(.easeInOut(duration: 0.3)) { pos = id }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     if pendingEdit { pendingEdit = false; editing = true }
