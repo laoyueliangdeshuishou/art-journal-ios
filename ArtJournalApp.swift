@@ -19,6 +19,9 @@ struct MainView: View {
     @State private var keyboardUp = false
     @State private var safeBottom: CGFloat = 34
     @State private var safeTop: CGFloat = 50
+    @State private var showSettings = false
+    @State private var unlocked = false
+    @AppStorage("studio.lock.enabled") private var lockEnabled = false
     @Namespace private var pill
 
     var body: some View {
@@ -43,14 +46,28 @@ struct MainView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
             }
 
+            if !keyboardUp && !store.uiHidden {
+                settingsButton
+                    .transition(.opacity)
+            }
+
             UndoBanner(bottom: max(safeBottom, 20) + 70)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
         .overlay(alignment: .top) { storageBanner }
+        .overlay {
+            if lockEnabled && !unlocked {
+                StudioLockView(unlocked: $unlocked)
+                    .transition(.opacity)
+            }
+        }
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: keyboardUp)
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: store.uiHidden)
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showSettings) {
+            StudioSettingsView().environmentObject(store)
+        }
         .onChange(of: tab) { _, t in
             if t == 1 { store.uiHidden = false }
         }
@@ -65,6 +82,10 @@ struct MainView: View {
                 .windows.first?.safeAreaInsets
             safeBottom = insets?.bottom ?? 34
             safeTop = insets?.top ?? 50
+            store.studioMakeSnapshotIfNeeded()
+            if lockEnabled && !unlocked {
+                StudioAuth.authenticate { ok in if ok { unlocked = true } }
+            }
         }
     }
 
@@ -107,6 +128,26 @@ struct MainView: View {
             return Color(red: 0.07, green: 0.07, blue: 0.08)
         }
         return .ambient(from: img)
+    }
+
+    private var settingsButton: some View {
+        HStack {
+            Spacer()
+            Button {
+                Haptics.tap()
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(width: 38, height: 38)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("设置")
+            .padding(.trailing, 16)
+        }
+        .padding(.bottom, max(safeBottom, 20) + 64)
     }
 
     private var tabBar: some View {

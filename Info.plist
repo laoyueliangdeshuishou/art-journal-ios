@@ -28,6 +28,8 @@
 	<string>用于选择和替换作品图片</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>用于把制作好的图文保存到相册</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于启动时解锁你的日记</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
