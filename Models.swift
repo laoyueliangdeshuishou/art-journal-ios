@@ -16,12 +16,6 @@ let minuteFmt: DateFormatter = {
     return f
 }()
 
-let dayFmt: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "yyyy年M月d日"
-    return f
-}()
-
 func dismissKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }
@@ -38,9 +32,6 @@ enum Haptics {
     static func success() {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
-    static func warning() {
-        UINotificationFeedbackGenerator().notificationOccurred(.warning)
-    }
 }
 
 // MARK: - Mask helper (weaker bottom gradient, adjustable strength)
@@ -53,19 +44,6 @@ func maskStops(_ strength: Double) -> [Gradient.Stop] {
         .init(color: .black.opacity(0.55 * k), location: 0.62),
         .init(color: .black.opacity(0.78 * k), location: 1.0)
     ]
-}
-
-/// 顶部 / 底部分别可调的遮罩：strength 仍是总强度，top / bottom 是两端的相对权重。
-func maskStops(strength: Double, top: Double, bottom: Double) -> [Gradient.Stop] {
-    let k = max(0.0, min(1.4, strength))
-    let t = max(0.0, min(2.0, top))
-    let b = max(0.0, min(2.0, bottom))
-    func v(_ w: Double, _ pos: Double) -> Gradient.Stop {
-        // pos 0 为顶部，1 为底部，权重在两端之间线性过渡
-        let weight = t + (b - t) * pos
-        return .init(color: .black.opacity(min(1.0, w * k * 0.98 * weight)), location: pos)
-    }
-    return [v(0.04, 0), v(0.22, 0.35), v(0.55, 0.62), v(0.80, 1.0)]
 }
 
 // MARK: - Models
@@ -88,12 +66,8 @@ struct JournalPage: Identifiable, Codable {
 
     // 排版与遮罩设置（旧数据缺失时用默认值）
     var overlayOpacity: Double = 1.0
-    var overlayTopFactor: Double = 1.0     // 顶部权重
-    var overlayBottomFactor: Double = 1.0  // 底部权重
     var quoteFontKey: String = "serif"      // serif / sans / rounded / mono
     var quoteSize: Double = 16
-    var quoteWeightKey: String = "regular"  // light / regular / medium / semibold / bold
-    var quoteLineSpacing: Double = 5
     var quoteAlignment: String = "leading"  // leading / center / trailing
 
     // 标签
@@ -106,9 +80,7 @@ struct JournalPage: Identifiable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, backgroundImageName, title, openingQuote, entries, savedAt, isFavorited
-        case overlayOpacity, overlayTopFactor, overlayBottomFactor
-        case quoteFontKey, quoteSize, quoteWeightKey, quoteLineSpacing, quoteAlignment
-        case savedCopyOf, tags
+        case overlayOpacity, quoteFontKey, quoteSize, quoteAlignment, savedCopyOf, tags
     }
 
     init(from decoder: Decoder) throws {
@@ -121,12 +93,8 @@ struct JournalPage: Identifiable, Codable {
         savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
         isFavorited = try c.decodeIfPresent(Bool.self, forKey: .isFavorited) ?? false
         overlayOpacity = try c.decodeIfPresent(Double.self, forKey: .overlayOpacity) ?? 1.0
-        overlayTopFactor = try c.decodeIfPresent(Double.self, forKey: .overlayTopFactor) ?? 1.0
-        overlayBottomFactor = try c.decodeIfPresent(Double.self, forKey: .overlayBottomFactor) ?? 1.0
         quoteFontKey = try c.decodeIfPresent(String.self, forKey: .quoteFontKey) ?? "serif"
         quoteSize = try c.decodeIfPresent(Double.self, forKey: .quoteSize) ?? 16
-        quoteWeightKey = try c.decodeIfPresent(String.self, forKey: .quoteWeightKey) ?? "regular"
-        quoteLineSpacing = try c.decodeIfPresent(Double.self, forKey: .quoteLineSpacing) ?? 5
         quoteAlignment = try c.decodeIfPresent(String.self, forKey: .quoteAlignment) ?? "leading"
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         savedCopyOf = try c.decodeIfPresent(UUID.self, forKey: .savedCopyOf)
@@ -137,15 +105,6 @@ struct JournalPage: Identifiable, Codable {
         if let b = backgroundImageName { names.append(b) }
         for e in entries { names.append(contentsOf: e.imageNames) }
         return names
-    }
-
-    /// 字数（按字符计，忽略空白），用于统计页
-    var charCount: Int {
-        var n = 0
-        for s in [title, openingQuote] + entries.flatMap({ [$0.category, $0.quote] }) {
-            n += s.filter { !$0.isWhitespace && !$0.isNewline }.count
-        }
-        return n
     }
 
     func matches(_ q: String) -> Bool {
@@ -162,23 +121,13 @@ struct JournalPage: Identifiable, Codable {
 // MARK: - Quote style helpers
 
 extension JournalPage {
-    var quoteWeight: Font.Weight {
-        switch quoteWeightKey {
-        case "light": return .light
-        case "medium": return .medium
-        case "semibold": return .semibold
-        case "bold": return .bold
-        default: return .regular
-        }
-    }
-
     var quoteFont: Font {
         let s = CGFloat(quoteSize)
         switch quoteFontKey {
-        case "serif": return .system(size: s, weight: quoteWeight, design: .serif).italic()
-        case "rounded": return .system(size: s, weight: quoteWeight, design: .rounded)
-        case "mono": return .system(size: s, weight: quoteWeight, design: .monospaced)
-        default: return .system(size: s, weight: quoteWeight)
+        case "serif": return .system(size: s, design: .serif).italic()
+        case "rounded": return .system(size: s, design: .rounded)
+        case "mono": return .system(size: s, design: .monospaced)
+        default: return .system(size: s)
         }
     }
 
@@ -201,11 +150,6 @@ extension JournalPage {
     var hasQuoteBar: Bool { quoteAlignment != "center" }
 
     var quoteBarAlignment: Alignment { quoteAlignment == "trailing" ? .trailing : .leading }
-
-    /// 这份页面当前生效的遮罩渐变
-    var maskGradientStops: [Gradient.Stop] {
-        maskStops(strength: overlayOpacity, top: overlayTopFactor, bottom: overlayBottomFactor)
-    }
 }
 
 struct PersistedStore: Codable {
@@ -231,12 +175,6 @@ struct FullscreenImage: Identifiable {
 struct ShareItem: Identifiable {
     let id = UUID()
     let image: UIImage
-}
-
-/// 分享一个文件（存档 JSON、PDF 等）
-struct FileShare: Identifiable {
-    let id = UUID()
-    let url: URL
 }
 
 // MARK: - Ambient color from an image

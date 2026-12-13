@@ -19,7 +19,6 @@ struct MainView: View {
     @State private var keyboardUp = false
     @State private var safeBottom: CGFloat = 34
     @State private var safeTop: CGFloat = 50
-    @State private var showSettings = false
     @Namespace private var pill
 
     var body: some View {
@@ -39,31 +38,19 @@ struct MainView: View {
             .ignoresSafeArea()
             .animation(.easeInOut(duration: 0.3), value: tab)
 
-            if !keyboardUp && !store.uiHidden && !store.locked {
+            if !keyboardUp && !store.uiHidden {
                 tabBar
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
             }
 
             UndoBanner(bottom: max(safeBottom, 20) + 70)
-
-            // 隐私锁：开启后冷启动先停在锁屏
-            if store.locked {
-                LockScreenView()
-                    .environmentObject(store)
-                    .transition(.opacity)
-                    .zIndex(10)
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
         .overlay(alignment: .top) { storageBanner }
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: keyboardUp)
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: store.uiHidden)
-        .animation(.easeInOut(duration: 0.2), value: store.locked)
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $showSettings) {
-            SettingsView().environmentObject(store)
-        }
         .onChange(of: tab) { _, t in
             if t == 1 { store.uiHidden = false }
         }
@@ -123,30 +110,14 @@ struct MainView: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             tabBtn("IHOR", 0)
             tabBtn("NAVI", 1)
-            settingsBtn
         }
         .padding(4)
-        .frame(width: 248, height: 48)
+        .frame(width: 200, height: 48)
         .glassCapsule()
         .padding(.bottom, max(safeBottom, 20) + 2)
-    }
-
-    private var settingsBtn: some View {
-        Button {
-            Haptics.tap()
-            showSettings = true
-        } label: {
-            Image(systemName: "slider.horizontal.3")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.55))
-                .frame(width: 36, height: 40)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("设置")
     }
 
     private func tabBtn(_ label: String, _ idx: Int) -> some View {

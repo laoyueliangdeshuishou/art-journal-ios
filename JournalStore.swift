@@ -3,7 +3,6 @@ import UIKit
 import Photos
 import ImageIO
 import CryptoKit
-import LocalAuthentication
 
 // MARK: - Store
 
@@ -20,10 +19,6 @@ final class JournalStore: ObservableObject {
     @Published var storageError: String? = nil   // 写盘失败
     @Published var loadNotice: String? = nil     // 存档读取失败、已备份
     @Published var droppedDraft: JournalPage? = nil  // 因超过 3 页被挤掉的草稿
-
-    // 隐私锁：开启后冷启动需要生物识别 / 设备密码
-    @Published var locked = false
-    static let biometricKey = "biometric-lock"
 
     private let legacyKey = "artjournal-v3"
     private var loading = false
@@ -47,10 +42,8 @@ final class JournalStore: ObservableObject {
     // 写盘放到后台串行队列，主线程不再整份 JSON 编码
     private let ioQueue = DispatchQueue(label: "artjournal.io", qos: .utility)
 
-    // 非隔离常量：后台线程也能直接用来算体积、列快照
-    nonisolated let folder: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    nonisolated var snapshotFolder: URL { folder.appendingPathComponent("snapshots", isDirectory: true) }
-    nonisolated var dataURL: URL { folder.appendingPathComponent("journal-data.json") }
+    var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+    private var dataURL: URL { folder.appendingPathComponent("journal-data.json") }
 
     init() {
         load()
@@ -59,7 +52,6 @@ final class JournalStore: ObservableObject {
             Task { @MainActor [weak self] in self?.writeNow() }
         }
         cleanupOrphans()
-        if UserDefaults.standard.bool(forKey: Self.biometricKey) { locked = true }
     }
 
     var currentPage: JournalPage {
@@ -160,31 +152,6 @@ final class JournalStore: ObservableObject {
             .map(\.key)
     }
 
-    func count(forTag tag: String) -> Int {
-        saved.filter { $0.tags.contains(tag) }.count
-    }
-
-    /// 重命名标签：同名时会自动合并，不会留下重复项
-    func renameTag(_ old: String, to new: String) {
-        let t = new
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "#", with: "")
-        guard !t.isEmpty, t != old else { return }
-        func fix(_ p: inout JournalPage) {
-            guard p.tags.contains(old) else { return }
-            var list = p.tags.filter { $0 != old }
-            if !list.contains(t) { list.append(t) }
-            p.tags = list
-        }
-        for i in drafts.indices { fix(&drafts[i]) }
-        for i in saved.indices { fix(&saved[i]) }
-    }
-
-    func deleteTag(_ name: String) {
-        for i in drafts.indices { drafts[i].tags.removeAll { $0 == name } }
-        for i in saved.indices { saved[i].tags.removeAll { $0 == name } }
-    }
-
     /// Adds a blank page on top, keeps only the latest 3. Returns the new page id.
     /// 被挤掉的那一页放在 droppedDraft 里，交给界面提示，不静默丢弃。
     func startNewDraft() -> UUID {
@@ -198,30 +165,6 @@ final class JournalStore: ObservableObject {
         drafts = list
         currentID = n.id
         return n.id
-    }
-
-    /// 复制一份页面当模板（图片按文件名复用，不额外占空间）
-    @discardableResult
-    func duplicatePage(id: UUID) -> UUID? {
-        guard let p = drafts.first(where: { $0.id == id }) else { return nil }
-        var copy = p
-        copy.id = UUID()
-        copy.savedCopyOf = nil
-        copy.savedAt = Date()
-        copy.entries = p.entries.map { e in
-            var n = e
-            n.id = UUID()
-            return n
-        }
-        var list = drafts
-        list.insert(copy, at: 0)
-        if list.count > 3 {
-            droppedDraft = list[3]
-            list = Array(list.prefix(3))
-        }
-        drafts = list
-        currentID = copy.id
-        return copy.id
     }
 
     // MARK: Delete + undo
@@ -249,12 +192,10 @@ final class JournalStore: ObservableObject {
         let page = saved[i]
         saved.remove(at: i)
         registerUndo("已删除", imageNames: page.allImageNames) { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                var list = self.saved
-                list.insert(page, at: min(i, list.count))
-                self.saved = list
-            }
+            guard let self else { return }
+            var list = self.saved
+            list.insert(page, at: min(i, list.count))
+            self.saved = list
         }
     }
 
@@ -270,16 +211,14 @@ final class JournalStore: ObservableObject {
         let target = list[min(i, list.count - 1)].id
         currentID = target
         registerUndo("已删除页面", imageNames: removed.allImageNames) { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                self.drafts = oldDrafts
-                self.currentID = oldCurrent
-            }
+            guard let self else { return }
+            self.drafts = oldDrafts
+            self.currentID = oldCurrent
         }
         return target
     }
 
-    // MARK: Render / album / PDF
+    // MARK: Render / album
 
     /// Renders the page exactly as seen with the UI hidden (no date).
     func renderImage(_ page: JournalPage, topFactor: CGFloat) -> UIImage? {
@@ -305,30 +244,6 @@ final class JournalStore: ObservableObject {
         }
     }
 
-    /// 把若干页面渲染成一份 PDF（每页一屏，方便打印或发给别人）
-    func renderPDFData(_ pages: [JournalPage], topFactor: CGFloat = 0.36) -> Data? {
-        guard !pages.isEmpty else { return nil }
-        let bounds = CGRect(x: 0, y: 0, width: sw, height: sh)
-        let renderer = UIGraphicsPDFRenderer(bounds: bounds)
-        return renderer.pdfData { ctx in
-            for p in pages {
-                ctx.beginPage()
-                if let img = renderImage(p, topFactor: topFactor) {
-                    img.draw(in: bounds)
-                } else {
-                    UIColor.black.setFill()
-                    UIRectFill(bounds)
-                }
-            }
-        }
-    }
-
-    /// 导出整份存档（JSON），用于换机或留底
-    func exportArchiveData() -> Data? {
-        let payload = PersistedStore(draft: drafts.first ?? JournalPage(), savedPages: saved, history: Array(drafts.dropFirst()))
-        return try? JSONEncoder().encode(payload)
-    }
-
     // MARK: Persistence (JSON file, debounced 0.5s, encoded off the main thread)
 
     private func persist() {
@@ -345,12 +260,10 @@ final class JournalStore: ObservableObject {
         if drafts.isEmpty { drafts = [JournalPage()] }
         let payload = PersistedStore(draft: drafts[0], savedPages: saved, history: Array(drafts.dropFirst()))
         let url = dataURL
-        let snapDir = snapshotFolder
         ioQueue.async { [weak self] in
             do {
                 let data = try JSONEncoder().encode(payload)
                 try data.write(to: url, options: .atomic)
-                Self.rotateSnapshot(dataURL: url, folder: snapDir)
                 Task { @MainActor [weak self] in
                     if self?.storageError != nil { self?.storageError = nil }
                 }
@@ -361,80 +274,6 @@ final class JournalStore: ObservableObject {
                 }
             }
         }
-    }
-
-    // MARK: 存档快照（每 6 小时最多一份，保留最近 6 份）
-
-    nonisolated static func rotateSnapshot(dataURL: URL, folder: URL) {
-        let fm = FileManager.default
-        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-        func files() -> [URL] {
-            ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? [])
-                .filter { $0.pathExtension.lowercased() == "json" }
-                .sorted { a, b in
-                    let da = (try? a.resourceValues(forKeys: keys))?.contentModificationDate ?? .distantPast
-                    let db = (try? b.resourceValues(forKeys: keys))?.contentModificationDate ?? .distantPast
-                    return da > db
-                }
-        }
-        let existing = files()
-        if let newest = existing.first,
-           let d = (try? newest.resourceValues(forKeys: keys))?.contentModificationDate,
-           Date().timeIntervalSince(d) < 6 * 3600 {
-            return
-        }
-        let name = "snap-\(Int(Date().timeIntervalSince1970)).json"
-        try? fm.copyItem(at: dataURL, to: folder.appendingPathComponent(name))
-        let all = files()
-        if all.count > 6 {
-            for old in all.dropFirst(6) { try? fm.removeItem(at: old) }
-        }
-    }
-
-    nonisolated func snapshotFiles() -> [URL] {
-        let fm = FileManager.default
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-        let list = (try? fm.contentsOfDirectory(at: snapshotFolder, includingPropertiesForKeys: keys)) ?? []
-        return list
-            .filter { $0.pathExtension.lowercased() == "json" }
-            .sorted { a, b in
-                let da = (try? a.resourceValues(forKeys: keys))?.contentModificationDate ?? .distantPast
-                let db = (try? b.resourceValues(forKeys: keys))?.contentModificationDate ?? .distantPast
-                return da > db
-            }
-    }
-
-    /// 从快照恢复。恢复前会把当前的存档另存一份，避免点错就没了。
-    @discardableResult
-    func restoreSnapshot(_ url: URL) -> Bool {
-        guard let data = try? Data(contentsOf: url) else { return false }
-        guard let s = try? JSONDecoder().decode(PersistedStore.self, from: data) else { return false }
-        writeNow()
-        let stamp = Int(Date().timeIntervalSince1970)
-        try? FileManager.default.copyItem(at: dataURL, to: folder.appendingPathComponent("before-restore-\(stamp).json"))
-        loading = true
-        let all = [s.draft] + (s.history ?? [])
-        drafts = Array(all.prefix(3))
-        saved = s.savedPages
-        loading = false
-        currentID = drafts.first?.id
-        writeNow()
-        return true
-    }
-
-    /// 存储占用（主线程外计算）
-    nonisolated func storageUsage() -> (bytes: Int, images: Int) {
-        let fm = FileManager.default
-        let keys: [URLResourceKey] = [.fileSizeKey]
-        guard let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys) else { return (0, 0) }
-        var bytes = 0
-        var images = 0
-        for f in files {
-            if f.pathExtension.lowercased() == "jpg" { images += 1 }
-            bytes += (try? f.resourceValues(forKeys: keys))?.fileSize ?? 0
-        }
-        return (bytes, images)
     }
 
     private func load() {
@@ -463,33 +302,6 @@ final class JournalStore: ObservableObject {
         if migrated {
             writeNow()
             UserDefaults.standard.removeObject(forKey: legacyKey)
-        }
-    }
-
-    // MARK: 隐私锁
-
-    nonisolated static func biometricsAvailable() -> Bool {
-        LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
-    }
-
-    var biometricEnabled: Bool { UserDefaults.standard.bool(forKey: Self.biometricKey) }
-
-    func setBiometric(_ on: Bool) {
-        UserDefaults.standard.set(on, forKey: Self.biometricKey)
-        if !on { locked = false }
-    }
-
-    func unlock() {
-        let ctx = LAContext()
-        var err: NSError?
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
-            locked = false
-            return
-        }
-        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁 ArtJournal") { ok, _ in
-            Task { @MainActor [weak self] in
-                if ok { self?.locked = false }
-            }
         }
     }
 
