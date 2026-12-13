@@ -27,14 +27,27 @@ func studioStamp() -> String {
 func studioStampText(_ name: String) -> String {
     // snapshot-20261213-231500.json -> 2026-12-13 23:15
     let s = name.replacingOccurrences(of: "snapshot-", with: "").replacingOccurrences(of: ".json", with: "")
-    guard let d = Double(0) as Double?, s.count >= 15 else { return s }
+    guard s.count >= 13 else { return s }
     let y = s.prefix(4)
     let m = s.dropFirst(4).prefix(2)
     let dd = s.dropFirst(6).prefix(2)
     let hh = s.dropFirst(9).prefix(2)
     let mm = s.dropFirst(11).prefix(2)
-    _ = d
-    return "\(y)-(\(m))-\(dd) \(hh):\(mm)"
+    return "\(y)-\(m)-\(dd) \(hh):\(mm)"
+}
+
+/// 把图片按「填满」方式画进矩形并裁掉溢出部分，用于 PDF 里的背景和条目图片。
+private func studioDrawImage(_ img: UIImage, in rect: CGRect) {
+    guard let cg = UIGraphicsGetCurrentContext() else { return }
+    let iw = max(img.size.width, 1)
+    let ih = max(img.size.height, 1)
+    let scale = max(rect.width / iw, rect.height / ih)
+    let dw = iw * scale
+    let dh = ih * scale
+    cg.saveGState()
+    cg.clip(to: rect)
+    img.draw(in: CGRect(x: rect.midX - dw / 2, y: rect.midY - dh / 2, width: dw, height: dh))
+    cg.restoreGState()
 }
 
 // MARK: - 解锁（Face ID / 设备密码）
@@ -50,7 +63,7 @@ enum StudioAuth {
         ctx.localizedFallbackTitle = "使用密码"
         var err: NSError?
         guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
-            done(true)
+            done(false)
             return
         }
         ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁 ArtJournal") { ok, _ in
@@ -106,6 +119,7 @@ extension JournalStore {
         let all = [s.draft] + (s.history ?? [])
         drafts = Array(all.prefix(3))
         saved = s.savedPages
+        trash = s.trash ?? []
         currentID = drafts.first?.id
         writeNow()
         return true
@@ -184,6 +198,7 @@ extension JournalStore {
         } catch { return nil }
     }
 
+    /// 全部页面导出 PDF：背景图、标签、条目图片都按原样画进去，跨页时自动翻页。
     func studioExportPDF() -> URL? {
         let pages = saved.isEmpty ? drafts : saved
         guard !pages.isEmpty else { return nil }
@@ -195,11 +210,21 @@ extension JournalStore {
         let smallFont = UIFont.systemFont(ofSize: 12)
         let inset: CGFloat = 48
         let w = bounds.width - inset * 2
+        let pageBottom = bounds.height - inset
         do {
             try renderer.writePDF(to: url) { ctx in
                 for p in pages {
                     ctx.beginPage()
                     var y = inset
+
+                    // 顶部通栏背景图
+                    if let bg = uiImage(named: p.backgroundImageName) {
+                        let h: CGFloat = 200
+                        if y + h > pageBottom { ctx.beginPage(); y = inset }
+                        studioDrawImage(bg, in: CGRect(x: inset, y: y, width: w, height: h))
+                        y += h + 18
+                    }
+
                     func draw(_ text: String, _ font: UIFont, _ color: UIColor, _ gap: CGFloat) {
                         guard !text.isEmpty else { return }
                         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
@@ -207,21 +232,50 @@ extension JournalStore {
                         let box = ns.boundingRect(with: CGSize(width: w, height: 100000),
                                                   options: [.usesLineFragmentOrigin, .usesFontLeading],
                                                   attributes: attrs, context: nil)
+                        if y + box.height > pageBottom { ctx.beginPage(); y = inset }
                         ns.draw(with: CGRect(x: inset, y: y, width: w, height: box.height + 2),
                                 options: [.usesLineFragmentOrigin, .usesFontLeading],
                                 attributes: attrs, context: nil)
                         y += box.height + gap
                     }
+
                     draw(p.title, titleFont, .black, 14)
                     draw(p.openingQuote, bodyFont, .darkGray, 16)
                     if !p.tags.isEmpty {
                         draw(p.tags.map { "#" + $0 }.joined(separator: "   "), smallFont, .systemBlue, 16)
                     }
+
                     for e in p.entries {
-                        if !e.category.isEmpty { draw(e.category, UIFont.systemFont(ofSize: 14, weight: .medium), .black, 4) }
-                        if !e.quote.isEmpty { draw(e.quote, smallFont, .darkGray, 4) }
-                        draw("\(e.imageNames.count) 张图", smallFont, .lightGray, 14)
+                        if !e.category.isEmpty {
+                            draw(e.category, UIFont.systemFont(ofSize: 14, weight: .medium), .black, 4)
+                        }
+                        if !e.quote.isEmpty {
+                            draw(e.quote, smallFont, .darkGray, 4)
+                        }
+
+                        let imgs = e.imageNames.compactMap { uiImage(named: $0) }
+                        if !imgs.isEmpty {
+                            let side: CGFloat = 96
+                            let gap: CGFloat = 8
+                            if y + side > pageBottom { ctx.beginPage(); y = inset }
+                            var rowTop = y
+                            var x = inset
+                            for img in imgs {
+                                if x + side > inset + w + 0.5 {
+                                    x = inset
+                                    rowTop += side + gap
+                                    if rowTop + side > pageBottom { ctx.beginPage(); rowTop = inset }
+                                }
+                                studioDrawImage(img, in: CGRect(x: x, y: rowTop, width: side, height: side))
+                                x += side + gap
+                            }
+                            y = rowTop + side + gap
+                        } else if !e.imageNames.isEmpty {
+                            draw("\(e.imageNames.count) 张图（文件缺失）", smallFont, .lightGray, 14)
+                        }
+                        y += 6
                     }
+
                     draw(minuteFmt.string(from: p.savedAt), smallFont, .lightGray, 0)
                 }
             }
@@ -365,6 +419,40 @@ struct StudioSettingsView: View {
                         store.cleanupOrphans()
                         toast = "已清理"
                         refresh()
+                    }
+                }
+
+                Section("回收站") {
+                    if store.trash.isEmpty {
+                        Text("空的").font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.trash) { item in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.page.title).lineLimit(1)
+                                    Text("\(minuteFmt.string(from: item.deletedAt)) 删除")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("恢复") {
+                                    store.restoreFromTrash(id: item.id)
+                                    toast = "已恢复"
+                                    refresh()
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        .onDelete { idx in
+                            let ids = idx.map { store.trash[$0].id }
+                            for id in ids { store.deleteTrashItem(id: id) }
+                            refresh()
+                        }
+                        Button("清空回收站", role: .destructive) {
+                            store.emptyTrash()
+                            toast = "已清空"
+                            refresh()
+                        }
                     }
                 }
 
