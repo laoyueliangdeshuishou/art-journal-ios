@@ -10,6 +10,9 @@ targets:
     platform: iOS
     sources:
       - path: ArtJournalApp.swift
+      - path: Models.swift
+      - path: JournalStore.swift
+      - path: Views.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.artjournal.app
