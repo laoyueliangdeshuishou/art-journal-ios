@@ -11,9 +11,10 @@ final class JournalStore: ObservableObject {
     // drafts[0] is the newest; at most 3 are kept (shown as vertical pages in IHOR)
     @Published var drafts: [JournalPage] = [JournalPage()] { didSet { guard !loading else { return }; persist() } }
     @Published var saved: [JournalPage] = [] { didSet { guard !loading else { return }; persist() } }
+    @Published var trash: [TrashItem] = [] { didSet { guard !loading else { return }; persist() } }
     @Published var currentID: UUID? = nil   // session-only
     @Published var uiHidden = false         // session-only, not persisted
-    @Published var undo: UndoAction? = nil  // session-only
+    @Published var undo: UndoAction? = nil  // session-only, 栈顶
 
     // 数据安全提示（不持久化）
     @Published var storageError: String? = nil   // 写盘失败
@@ -24,6 +25,7 @@ final class JournalStore: ObservableObject {
     private var loading = false
     private var saveTask: Task<Void, Never>? = nil
     private var undoTask: Task<Void, Never>? = nil
+    private var undoHistory: [UndoAction] = []   // 最近若干步，最新在末尾
 
     // 原图缓存（按像素成本计）+ 缩略图缓存，避免在滚动时重复解码 2000px 大图
     private let imageCache: NSCache<NSString, UIImage> = {
@@ -167,14 +169,23 @@ final class JournalStore: ObservableObject {
         return n.id
     }
 
-    // MARK: Delete + undo
+    // MARK: Delete + undo (multi-step)
 
+    /// 多次删除可以连续撤销；8 秒内有效，最多保留 10 步。
     func registerUndo(_ message: String, imageNames: [String], restore: @escaping () -> Void) {
+        let a = UndoAction(message: message, imageNames: Set(imageNames), restore: restore)
+        undoHistory.append(a)
+        if undoHistory.count > 10 { undoHistory.removeFirst() }
+        undo = a
+        scheduleUndoExpiry()
+    }
+
+    private func scheduleUndoExpiry() {
         undoTask?.cancel()
-        undo = UndoAction(message: message, imageNames: Set(imageNames), restore: restore)
         undoTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
             if Task.isCancelled { return }
+            self?.undoHistory.removeAll()
             self?.undo = nil
             self?.cleanupOrphans()
         }
@@ -182,15 +193,34 @@ final class JournalStore: ObservableObject {
 
     func performUndo() {
         undoTask?.cancel()
-        let a = undo
-        undo = nil
-        a?.restore()
+        guard let a = undoHistory.popLast() else {
+            undo = nil
+            cleanupOrphans()
+            return
+        }
+        a.restore()
+        undo = undoHistory.last
+        if undo == nil {
+            cleanupOrphans()
+        } else {
+            scheduleUndoExpiry()
+        }
+    }
+
+    /// 删除只进回收站，超过 30 条时丢掉最旧的。
+    private func pushTrash(_ page: JournalPage) {
+        var list = trash
+        list.removeAll { $0.page.id == page.id }
+        list.insert(TrashItem(page: page, deletedAt: Date()), at: 0)
+        if list.count > 30 { list = Array(list.prefix(30)) }
+        trash = list
     }
 
     func deleteSaved(id: UUID) {
         guard let i = saved.firstIndex(where: { $0.id == id }) else { return }
         let page = saved[i]
         saved.remove(at: i)
+        pushTrash(page)
         registerUndo("已删除", imageNames: page.allImageNames) { [weak self] in
             guard let self else { return }
             var list = self.saved
@@ -210,12 +240,35 @@ final class JournalStore: ObservableObject {
         drafts = list
         let target = list[min(i, list.count - 1)].id
         currentID = target
+        pushTrash(removed)
         registerUndo("已删除页面", imageNames: removed.allImageNames) { [weak self] in
             guard let self else { return }
             self.drafts = oldDrafts
             self.currentID = oldCurrent
         }
         return target
+    }
+
+    // MARK: Trash
+
+    /// 从回收站恢复；已经在列表里的（比如刚撤销过）不会重复插入。
+    func restoreFromTrash(id: UUID) {
+        guard let i = trash.firstIndex(where: { $0.id == id }) else { return }
+        let item = trash.remove(at: i)
+        guard !saved.contains(where: { $0.id == item.page.id }) else { return }
+        saved.insert(item.page, at: 0)
+        Haptics.success()
+    }
+
+    /// 彻底删掉一条，随后清理只被它引用的图片。
+    func deleteTrashItem(id: UUID) {
+        trash.removeAll { $0.id == id }
+        cleanupOrphans()
+    }
+
+    func emptyTrash() {
+        trash.removeAll()
+        cleanupOrphans()
     }
 
     // MARK: Render / album
@@ -258,7 +311,12 @@ final class JournalStore: ObservableObject {
     func writeNow() {
         saveTask?.cancel()
         if drafts.isEmpty { drafts = [JournalPage()] }
-        let payload = PersistedStore(draft: drafts[0], savedPages: saved, history: Array(drafts.dropFirst()))
+        let payload = PersistedStore(
+            draft: drafts[0],
+            savedPages: saved,
+            history: Array(drafts.dropFirst()),
+            trash: trash
+        )
         let url = dataURL
         ioQueue.async { [weak self] in
             do {
@@ -291,6 +349,7 @@ final class JournalStore: ObservableObject {
             let all = [s.draft] + (s.history ?? [])
             drafts = Array(all.prefix(3))
             saved = s.savedPages
+            trash = s.trash ?? []
         } catch {
             // 解码失败：先把原文件另存一份，绝不覆盖，再以空白页继续
             let stamp = Int(Date().timeIntervalSince1970)
@@ -310,6 +369,7 @@ final class JournalStore: ObservableObject {
     private func referencedImageNames(includeUndo: Bool = true) -> Set<String> {
         var names = Set<String>()
         for p in drafts + saved { p.allImageNames.forEach { names.insert($0) } }
+        for t in trash { t.page.allImageNames.forEach { names.insert($0) } }
         if includeUndo, let u = undo { names.formUnion(u.imageNames) }
         return names
     }
