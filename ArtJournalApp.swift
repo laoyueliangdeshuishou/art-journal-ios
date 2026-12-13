@@ -72,6 +72,9 @@ struct JournalPage: Identifiable, Codable {
     var quoteSize: Double = 16
     var quoteAlignment: String = "leading"  // leading / center / trailing
 
+    // 新增：标签
+    var tags: [String] = []
+
     // 新增：记录这份存档来自哪个草稿，重复保存时用来去重
     var savedCopyOf: UUID? = nil
 
@@ -79,7 +82,7 @@ struct JournalPage: Identifiable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, backgroundImageName, title, openingQuote, entries, savedAt, isFavorited
-        case overlayOpacity, quoteFontKey, quoteSize, quoteAlignment, savedCopyOf
+        case overlayOpacity, quoteFontKey, quoteSize, quoteAlignment, savedCopyOf, tags
     }
 
     init(from decoder: Decoder) throws {
@@ -95,6 +98,7 @@ struct JournalPage: Identifiable, Codable {
         quoteFontKey = try c.decodeIfPresent(String.self, forKey: .quoteFontKey) ?? "serif"
         quoteSize = try c.decodeIfPresent(Double.self, forKey: .quoteSize) ?? 16
         quoteAlignment = try c.decodeIfPresent(String.self, forKey: .quoteAlignment) ?? "leading"
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         savedCopyOf = try c.decodeIfPresent(UUID.self, forKey: .savedCopyOf)
     }
 
@@ -109,6 +113,7 @@ struct JournalPage: Identifiable, Codable {
         let t = q.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { return true }
         if title.localizedCaseInsensitiveContains(t) || openingQuote.localizedCaseInsensitiveContains(t) { return true }
+        if tags.contains(where: { $0.localizedCaseInsensitiveContains(t) }) { return true }
         return entries.contains {
             $0.category.localizedCaseInsensitiveContains(t) || $0.quote.localizedCaseInsensitiveContains(t)
         }
@@ -249,6 +254,15 @@ final class JournalStore: ObservableObject {
         if let idx = saved.firstIndex(where: { $0.id == id }) {
             saved[idx].isFavorited.toggle()
         }
+    }
+
+    /// 所有已保存内容的标签，按出现次数排序（NAVI 顶部筛选用）
+    var allTags: [String] {
+        var counts: [String: Int] = [:]
+        for p in saved { for t in p.tags { counts[t, default: 0] += 1 } }
+        return counts
+            .sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+            .map(\.key)
     }
 
     /// Adds a blank page on top, keeps only the latest 3. Returns the new page id.
@@ -758,12 +772,14 @@ struct PageContent: View {
     let topInset: CGFloat
     var showDate: Bool = false
     @State private var kb: CGFloat = 0
+    @State private var newTag = ""
 
     var body: some View {
         ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 0) {
                 titleSection
                 openingQuoteSection
+                tagsSection
                 ForEach(page.entries) { entry in
                     EntryBlock(page: $page, entryID: entry.id, editing: editing, width: width) {
                         withAnimation(.easeInOut(duration: 0.25)) {
@@ -844,6 +860,64 @@ struct PageContent: View {
             }
         }
         .padding(.horizontal, 20).padding(.top, 20)
+    }
+
+    // 标签：编辑态可增删，非编辑态可点一下去 NAVI 筛选
+    @ViewBuilder
+    private var tagsSection: some View {
+        if editing {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(page.tags, id: \.self) { t in
+                        HStack(spacing: 5) {
+                            Text("#\(t)").font(.caption2.weight(.medium))
+                            Button {
+                                page.tags.removeAll { $0 == t }
+                                Haptics.tap()
+                            } label: {
+                                Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .foregroundStyle(.white.opacity(0.8))
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(.white.opacity(0.12), in: Capsule())
+                    }
+                    TextField("添加标签", text: $newTag)
+                        .font(.caption2)
+                        .foregroundStyle(.white).tint(.white)
+                        .frame(width: 88)
+                        .submitLabel(.done)
+                        .onSubmit { addTag() }
+                }
+                .padding(.horizontal, 20)
+            }
+            .padding(.top, 12)
+        } else if !page.tags.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(page.tags, id: \.self) { t in
+                        Text("#\(t)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(.white.opacity(0.08), in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+            .padding(.top, 12)
+        }
+    }
+
+    private func addTag() {
+        let t = newTag
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "#", with: "")
+        newTag = ""
+        guard !t.isEmpty, !page.tags.contains(t), page.tags.count < 12 else { return }
+        page.tags.append(t)
+        Haptics.select()
     }
 }
 
@@ -1484,6 +1558,7 @@ struct NAVIView: View {
     @State private var shareItem: ShareItem? = nil
     @State private var safeTop: CGFloat = 50
     @State private var searchText = ""
+    @State private var tagFilter: String? = nil
 
     private var sortedPages: [JournalPage] {
         let base: [JournalPage]
@@ -1496,7 +1571,9 @@ struct NAVIView: View {
             // Only starred pages, newest first
             base = store.saved.filter { $0.isFavorited }.sorted { $0.savedAt > $1.savedAt }
         }
-        return base.filter { $0.matches(searchText) }
+        let searched = base.filter { $0.matches(searchText) }
+        guard let tag = tagFilter else { return searched }
+        return searched.filter { $0.tags.contains(tag) }
     }
 
     private var isSearching: Bool {
@@ -1507,7 +1584,7 @@ struct NAVIView: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12)).foregroundStyle(.white.opacity(0.4))
-            TextField("搜索标题、引言、条目", text: $searchText)
+            TextField("搜索标题、引言、条目、标签", text: $searchText)
                 .font(.system(size: 14)).foregroundStyle(.white).tint(.white)
                 .submitLabel(.search)
             if !searchText.isEmpty {
@@ -1523,6 +1600,43 @@ struct NAVIView: View {
         .padding(.horizontal, 16)
     }
 
+    private func tagChip(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Text(label)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(active ? Color.black : Color.white.opacity(0.55))
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background {
+                if active {
+                    Capsule().fill(.white)
+                } else {
+                    Capsule().fill(.white.opacity(0.08))
+                }
+            }
+            .contentShape(Capsule())
+            .onTapGesture {
+                Haptics.select()
+                withAnimation(.easeInOut(duration: 0.2)) { action() }
+            }
+    }
+
+    @ViewBuilder
+    private var tagFilterBar: some View {
+        let tags = store.allTags
+        if !tags.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    tagChip("全部", active: tagFilter == nil) { tagFilter = nil }
+                    ForEach(tags, id: \.self) { t in
+                        tagChip("#\(t)", active: tagFilter == t) {
+                            tagFilter = (tagFilter == t) ? nil : t
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             ScrollView(showsIndicators: false) {
@@ -1531,11 +1645,13 @@ struct NAVIView: View {
 
                     searchField
 
+                    tagFilterBar
+
                     if sortedPages.isEmpty {
                         VStack(spacing: 10) {
-                            Image(systemName: isSearching ? "magnifyingglass" : (sortMode == .favorites ? "star" : "bookmark"))
+                            Image(systemName: isSearching ? "magnifyingglass" : (sortMode == .favorites ? "star" : (tagFilter != nil ? "tag" : "bookmark")))
                                 .font(.system(size: 26)).foregroundStyle(.white.opacity(0.2))
-                            Text(isSearching ? "没有匹配的内容" : (sortMode == .favorites ? "还没有星标内容" : "在 IHOR 创作后，点「保存到NAVI」"))
+                            Text(emptyHint)
                                 .font(.caption).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.3))
                         }
                         .frame(maxWidth: .infinity).padding(.top, 50)
@@ -1578,6 +1694,13 @@ struct NAVIView: View {
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.image])
         }
+    }
+
+    private var emptyHint: String {
+        if isSearching { return "没有匹配的内容" }
+        if let t = tagFilter { return "「#\(t)」下还没有内容" }
+        if sortMode == .favorites { return "还没有星标内容" }
+        return "在 IHOR 创作后，点「保存到NAVI」"
     }
 
     private func sharePage(_ page: JournalPage) {
@@ -1655,6 +1778,7 @@ struct PageCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 heroBlock
                 openingQuoteBlock
+                tagsRow
                 ForEach(page.entries) { entry in
                     savedEntry(entry)
                 }
@@ -1695,6 +1819,26 @@ struct PageCard: View {
                 .foregroundStyle(.white.opacity(0.6)).lineLimit(2)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var tagsRow: some View {
+        if !page.tags.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(page.tags, id: \.self) { t in
+                        Text("#\(t)")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.5))
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(.white.opacity(0.08), in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            .allowsHitTesting(false)
+            .padding(.bottom, 6)
+        }
     }
 
     private var footerBlock: some View {
