@@ -99,7 +99,6 @@ struct MainView: View {
                 store.storageError = nil
             }
             .transition(.move(edge: .top).combined(with: .opacity))
-            .animation(.easeInOut(duration: 0.25), value: store.loadNotice)
         }
     }
 
@@ -140,7 +139,10 @@ struct MainView: View {
                 Haptics.tap()
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) { tab = idx }
             }
+            .accessibilityElement()
             .accessibilityLabel(label)
-            .accessibilityAddTraits(tab == idx ? [.isSelected, .isButton] : .isButton)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(tab == idx ? "已选中" : "")
+            .accessibilityHint(tab == idx ? "" : "轻点切换标签")
     }
 }
