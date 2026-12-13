@@ -249,10 +249,12 @@ final class JournalStore: ObservableObject {
         let page = saved[i]
         saved.remove(at: i)
         registerUndo("已删除", imageNames: page.allImageNames) { [weak self] in
-            guard let self else { return }
-            var list = self.saved
-            list.insert(page, at: min(i, list.count))
-            self.saved = list
+            Task { @MainActor in
+                guard let self else { return }
+                var list = self.saved
+                list.insert(page, at: min(i, list.count))
+                self.saved = list
+            }
         }
     }
 
@@ -268,9 +270,11 @@ final class JournalStore: ObservableObject {
         let target = list[min(i, list.count - 1)].id
         currentID = target
         registerUndo("已删除页面", imageNames: removed.allImageNames) { [weak self] in
-            guard let self else { return }
-            self.drafts = oldDrafts
-            self.currentID = oldCurrent
+            Task { @MainActor in
+                guard let self else { return }
+                self.drafts = oldDrafts
+                self.currentID = oldCurrent
+            }
         }
         return target
     }

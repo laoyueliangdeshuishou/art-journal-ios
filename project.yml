@@ -13,6 +13,7 @@ targets:
       - path: Models.swift
       - path: JournalStore.swift
       - path: Views.swift
+      - path: Studio.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.artjournal.app
