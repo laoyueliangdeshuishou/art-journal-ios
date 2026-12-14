@@ -251,6 +251,8 @@ struct PageContent: View {
     var showDate: Bool = false
     @State private var kb: CGFloat = 0
     @State private var newTag = ""
+    @State private var hoverEntry: UUID? = nil
+    @State private var hoverEnd = false
     @Environment(\.pageLight) private var pageLight
 
     /// 作品页的文字颜色：浅色页用黑，深色页用白；导出永远深色
@@ -258,13 +260,26 @@ struct PageContent: View {
         pageLight ? Color.black.opacity(alpha) : Color.white.opacity(alpha)
     }
 
-    /// 条目本体拖动排序：把拖动的那一条移到目标条目前面（或后面）
+    /// 条目本体拖动排序：把拖动的那一条移到目标条目位置
     private func moveEntry(dragged: String?, before target: UUID) -> Bool {
         guard let s = dragged, let from = UUID(uuidString: s),
               let f = page.entries.firstIndex(where: { $0.id == from }),
               let t = page.entries.firstIndex(where: { $0.id == target }), f != t else { return false }
         withAnimation(.easeInOut(duration: 0.2)) {
             page.entries.move(fromOffsets: IndexSet(integer: f), toOffset: t > f ? t + 1 : t)
+        }
+        Haptics.select()
+        return true
+    }
+
+    /// 拖到页尾：放到所有条目之后
+    private func moveEntryToEnd(dragged: String?) -> Bool {
+        guard let s = dragged, let from = UUID(uuidString: s),
+              let f = page.entries.firstIndex(where: { $0.id == from }) else { return false }
+        guard f != page.entries.count - 1 else { return false }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            let e = page.entries.remove(at: f)
+            page.entries.append(e)
         }
         Haptics.select()
         return true
@@ -297,8 +312,25 @@ struct PageContent: View {
                                 .accessibilityLabel("拖动这条排序")
                         }
                     }
+                    .overlay(alignment: .top) {
+                        if editing && hoverEntry == entry.id {
+                            Capsule()
+                                .fill(Color.yellow.opacity(0.9))
+                                .frame(height: 2)
+                                .padding(.horizontal, 20)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .dropDestination(for: String.self) { items, _ in
                         moveEntry(dragged: items.first, before: entry.id)
+                    } isTargeted: { targeted in
+                        withAnimation(.easeInOut(duration: 0.12)) {
+                            if targeted {
+                                hoverEntry = entry.id
+                            } else if hoverEntry == entry.id {
+                                hoverEntry = nil
+                            }
+                        }
                     }
                 }
                 if editing {
@@ -312,6 +344,31 @@ struct PageContent: View {
                             .padding(.horizontal, 20).padding(.top, 20)
                     }
                     .accessibilityLabel("新增条目")
+
+                    // 拖到这里 = 移到最后一条之后
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 56)
+                        .overlay {
+                            Text(hoverEnd ? "松手移到最末" : "拖到这里移到最末")
+                                .font(.caption2)
+                                .foregroundStyle(ink(hoverEnd ? 0.75 : 0.28))
+                        }
+                        .overlay(alignment: .top) {
+                            if hoverEnd {
+                                Capsule()
+                                    .fill(Color.yellow.opacity(0.9))
+                                    .frame(height: 2)
+                                    .padding(.horizontal, 20)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .dropDestination(for: String.self) { items, _ in
+                            moveEntryToEnd(dragged: items.first)
+                        } isTargeted: { targeted in
+                            withAnimation(.easeInOut(duration: 0.12)) { hoverEnd = targeted }
+                        }
+                        .accessibilityLabel("拖到这里移到最末")
                 }
                 if showDate {
                     Text(minuteFmt.string(from: page.savedAt))
@@ -437,7 +494,7 @@ struct PageContent: View {
     }
 }
 
-// MARK: - ExportView (same look as the UI-hidden screen, no date)
+// MARK: - ExportView
 
 struct ExportView: View {
     @EnvironmentObject var store: JournalStore
@@ -864,7 +921,7 @@ struct IHORView: View {
     }
 }
 
-// MARK: - StyleSheet（遮罩强度与顶底、字体、字号、对齐、外观、背景位置）
+// MARK: - StyleSheet
 
 struct StyleSheet: View {
     @Binding var page: JournalPage
@@ -952,9 +1009,6 @@ struct StyleSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityLabel("外观模式")
-                    Text("IHOR 作品页、NAVI、卡片和设置都会跟随；导出到相册的图片和 PDF 仍按深色成品输出。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section("预览") {
@@ -991,6 +1045,8 @@ struct EntryBlock: View {
     let width: CGFloat
     var onFocusQuote: () -> Void = {}
     @State private var newPics: [PhotosPickerItem] = []
+    @State private var cropName: String? = nil
+    @State private var hoverImageEnd = false
     @FocusState private var quoteFocused: Bool
 
     private func ink(_ alpha: Double) -> Color {
@@ -1036,13 +1092,37 @@ struct EntryBlock: View {
         Haptics.select()
     }
 
+    /// 拖到这一条的末尾（最后一格之后）
+    private func moveImageToEnd(_ src: String) -> Bool {
+        guard let i = page.entries.firstIndex(where: { $0.id == entryID }) else { return false }
+        var names = page.entries[i].imageNames
+        guard let s = names.firstIndex(of: src), s != names.count - 1 else { return false }
+        let moved = names.remove(at: s)
+        names.append(moved)
+        page.entries[i].imageNames = names
+        Haptics.select()
+        return true
+    }
+
     private func removeImage(_ name: String) {
         guard let i = page.entries.firstIndex(where: { $0.id == entryID }) else { return }
         page.entries[i].imageNames.removeAll { $0 == name }
         Haptics.tap()
     }
 
-    // 编辑态：缩略图可拖动排序、可删除、可继续添加（不限张数）
+    /// 裁剪后写成新图，替换原来的那张
+    private func applyCrop(_ img: UIImage, of name: String?) {
+        defer { cropName = nil }
+        guard let name,
+              let data = img.jpegData(compressionQuality: 0.92),
+              let newName = store.saveImageData(data),
+              let i = page.entries.firstIndex(where: { $0.id == entryID }),
+              let k = page.entries[i].imageNames.firstIndex(of: name) else { return }
+        page.entries[i].imageNames[k] = newName
+        Haptics.success()
+    }
+
+    // 编辑态：缩略图长按可删除 / 选显示区域，可拖动排序，可拖到末尾，可继续添加（不限张数）
     private var editImageBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
@@ -1070,6 +1150,20 @@ struct EntryBlock: View {
                         .padding(3)
                         .accessibilityLabel("删除图片")
                     }
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contextMenu {
+                        Button {
+                            Haptics.tap()
+                            cropName = name
+                        } label: {
+                            Label("选择显示区域", systemImage: "crop")
+                        }
+                        Button(role: .destructive) {
+                            removeImage(name)
+                        } label: {
+                            Label("删除这张图", systemImage: "trash")
+                        }
+                    }
                     .draggable(name)
                     .dropDestination(for: String.self) { items, _ in
                         guard let src = items.first else { return false }
@@ -1077,6 +1171,23 @@ struct EntryBlock: View {
                         return true
                     }
                 }
+
+                // 拖到这里的图片会排到最后
+                Color.clear
+                    .frame(width: 24, height: 66)
+                    .overlay(alignment: .leading) {
+                        if hoverImageEnd {
+                            Capsule()
+                                .fill(Color.yellow.opacity(0.9))
+                                .frame(width: 2, height: 66)
+                        }
+                    }
+                    .dropDestination(for: String.self) { items, _ in
+                        guard let src = items.first else { return false }
+                        return moveImageToEnd(src)
+                    } isTargeted: { targeted in
+                        withAnimation(.easeInOut(duration: 0.12)) { hoverImageEnd = targeted }
+                    }
 
                 PhotosPicker(selection: $newPics, matching: .images) {
                     Label("添加", systemImage: "photo.badge.plus")
@@ -1165,6 +1276,15 @@ struct EntryBlock: View {
         }
         .frame(width: width, alignment: .leading)
         .padding(.top, 18)
+        .sheet(isPresented: Binding(
+            get: { cropName != nil },
+            set: { if !$0 { cropName = nil } }
+        )) {
+            ImageCropSheet(imageName: cropName ?? "") { img in
+                applyCrop(img, of: cropName)
+            }
+            .environmentObject(store)
+        }
         .onChange(of: quoteFocused) { _, f in
             if f {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { onFocusQuote() }
@@ -1191,6 +1311,7 @@ struct NAVIView: View {
     @State private var safeTop: CGFloat = 50
     @State private var searchText = ""
     @State private var tagFilter: String? = nil
+    @State private var showTags = false
     @ScaledMetric(relativeTo: .title) private var naviTitleSize: CGFloat = 26
     @ScaledMetric(relativeTo: .body) private var searchFontSize: CGFloat = 14
     @ScaledMetric(relativeTo: .caption) private var chipFontSize: CGFloat = 11
@@ -1309,6 +1430,17 @@ struct NAVIView: View {
                 Text("NAVI")
                     .font(.system(size: naviTitleSize, weight: .bold)).foregroundStyle(Color.ink(0.9))
                 Spacer()
+                Button {
+                    Haptics.tap()
+                    showTags = true
+                } label: {
+                    Image(systemName: "tag")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.ink(0.7))
+                        .frame(width: 34, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("按标签浏览")
                 sortControl
             }
             .padding(.horizontal, 20)
@@ -1332,6 +1464,9 @@ struct NAVIView: View {
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.image])
+        }
+        .sheet(isPresented: $showTags) {
+            TagsBrowserView(initialTag: tagFilter).environmentObject(store)
         }
     }
 
@@ -1416,10 +1551,39 @@ struct PageCard: View {
     @ScaledMetric(relativeTo: .caption) private var cardQuoteSize: CGFloat = 11
     @ScaledMetric(relativeTo: .caption2) private var cardSmallSize: CGFloat = 10
     @ScaledMetric(relativeTo: .caption2) private var cardTinySize: CGFloat = 9
+    @State private var dx: CGFloat = 0
+    @State private var showLongImage = false
 
     private var cardW: CGFloat { sw - 32 }
 
     var body: some View {
+        ZStack {
+            // 滑动时露出来的动作提示
+            HStack(spacing: 0) {
+                Image(systemName: page.isFavorited ? "star.slash" : "star.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.yellow.opacity(0.9))
+                    .opacity(dx > 8 ? 1 : 0)
+                Spacer()
+                Image(systemName: "trash.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.red.opacity(0.8))
+                    .opacity(dx < -8 ? 1 : 0)
+            }
+            .padding(.horizontal, 32)
+
+            cardBody
+                .offset(x: dx)
+                .simultaneousGesture(swipeGesture)
+                .contextMenu { cardMenu }
+        }
+        .padding(.horizontal, 16)
+        .sheet(isPresented: $showLongImage) {
+            LongImageSheet(page: page).environmentObject(store)
+        }
+    }
+
+    private var cardBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 heroBlock
@@ -1439,7 +1603,96 @@ struct PageCard: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .background(Color.paperElevated.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 16)
+    }
+
+    // MARK: 滑动手势：右滑收藏，左滑删除
+
+    private var swipeGesture: some Gesture {
+        DragGesture(minimumDistance: 14)
+            .onChanged { v in
+                guard abs(v.translation.width) > abs(v.translation.height) * 1.2 else { return }
+                dx = v.translation.width
+            }
+            .onEnded { v in
+                let horizontal = abs(v.translation.width) > abs(v.translation.height) * 1.2
+                if horizontal && v.translation.width > 78 {
+                    Haptics.select()
+                    withAnimation(.easeInOut(duration: 0.2)) { store.toggleFavorite(id: page.id) }
+                } else if horizontal && v.translation.width < -78 {
+                    Haptics.tap()
+                    withAnimation(.easeInOut(duration: 0.25)) { store.deleteSaved(id: page.id) }
+                }
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { dx = 0 }
+            }
+    }
+
+    // MARK: 长按菜单
+
+    @ViewBuilder
+    private var cardMenu: some View {
+        Button {
+            UIPasteboard.general.string = plainText
+            Haptics.success()
+        } label: {
+            Label("复制文字", systemImage: "doc.on.doc")
+        }
+        Button {
+            onShare()
+        } label: {
+            Label("分享这一页图片", systemImage: "square.and.arrow.up")
+        }
+        Button {
+            showLongImage = true
+        } label: {
+            Label("导出长图", systemImage: "photo.on.rectangle")
+        }
+        Button {
+            makeTemplate()
+        } label: {
+            Label("存为模板（IHOR 新页）", systemImage: "plus.square.on.square")
+        }
+        Button {
+            Haptics.select()
+            store.toggleFavorite(id: page.id)
+        } label: {
+            Label(page.isFavorited ? "取消收藏" : "收藏", systemImage: page.isFavorited ? "star.slash" : "star")
+        }
+        Button(role: .destructive) {
+            Haptics.tap()
+            store.deleteSaved(id: page.id)
+        } label: {
+            Label("删除", systemImage: "trash")
+        }
+    }
+
+    private var plainText: String {
+        var parts: [String] = []
+        if !page.title.isEmpty { parts.append(page.title) }
+        if !page.openingQuote.isEmpty { parts.append(page.openingQuote) }
+        for e in page.entries {
+            if !e.category.isEmpty { parts.append(e.category) }
+            if !e.quote.isEmpty { parts.append(e.quote) }
+        }
+        if !page.tags.isEmpty { parts.append(page.tags.map { "#" + $0 }.joined(separator: " ")) }
+        parts.append(minuteFmt.string(from: page.savedAt))
+        return parts.joined(separator: "\n")
+    }
+
+    /// 用这一页的样式开一张新的 IHOR 空页（不透传正文和图片）
+    private func makeTemplate() {
+        Haptics.success()
+        let id = store.startNewDraft()
+        guard let i = store.drafts.firstIndex(where: { $0.id == id }) else { return }
+        var blank = store.drafts[i]
+        blank.quoteFontKey = page.quoteFontKey
+        blank.quoteSize = page.quoteSize
+        blank.quoteAlignment = page.quoteAlignment
+        blank.hasQuoteBar = page.hasQuoteBar
+        blank.overlayOpacity = page.overlayOpacity
+        blank.maskTop = page.maskTop
+        blank.maskBottom = page.maskBottom
+        blank.entries = [ArtworkEntry()]
+        store.drafts[i] = blank
     }
 
     /// 卡片顶图：开着开关就显示这一页的背景图；关掉就退回到这一页条目的第一张图
@@ -1455,7 +1708,7 @@ struct PageCard: View {
         naviShowsBackground && page.backgroundImageName != nil && heroImageName == page.backgroundImageName
     }
 
-    // 卡片顶部：有图就铺满图，标题压在下方渐变上；一张图都没有就退成文字头部，不再留空色块
+    // 卡片顶部：有图就铺满图，标题压在下方渐变上；一张图都没有就退成文字头部
     @ViewBuilder
     private var heroBlock: some View {
         if let name = heroImageName,
@@ -1480,16 +1733,15 @@ struct PageCard: View {
                 )
                 .frame(width: cardW, height: 156)
 
-                heroTitle.on("white")
+                heroTitle
             }
             .frame(width: cardW, height: 156)
             .clipped()
         } else if page.backgroundImageName != nil && naviShowsBackground {
-            // 有背景图但还没解出来：先用渐变占位，避免闪白
             ZStack(alignment: .bottomLeading) {
                 LinearGradient(colors: [Color(white: 0.24), Color(white: 0.12)], startPoint: .top, endPoint: .bottom)
                     .frame(width: cardW, height: 156)
-                heroTitle.on("white")
+                heroTitle
             }
             .frame(width: cardW, height: 156)
             .clipped()
@@ -1617,7 +1869,7 @@ struct PageCard: View {
     }
 }
 
-// MARK: - PageDetailView (editable, hide button, exit button, save to album, share, style)
+// MARK: - PageDetailView
 
 struct PageDetailView: View {
     @EnvironmentObject var store: JournalStore
@@ -1637,6 +1889,7 @@ struct PageDetailView: View {
     @State private var showStyle = false
     @State private var showHiddenHint = false
     @State private var showBgAdjust = false
+    @State private var showLongImage = false
 
     private var pageLight: Bool {
         AppTheme.isLight(appearance: appearance, scheme: systemScheme)
@@ -1777,6 +2030,11 @@ struct PageDetailView: View {
             BackgroundAdjustSheet(page: pageBinding)
                 .environmentObject(store)
         }
+        .sheet(isPresented: $showLongImage) {
+            if let p = page {
+                LongImageSheet(page: p).environmentObject(store)
+            }
+        }
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
                 .windows.first?.safeAreaInsets
@@ -1913,6 +2171,15 @@ struct PageDetailView: View {
                 } label: { circleIcon("doc.richtext", dim: true) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("导出这一页 PDF")
+
+                // 长图：3:4 / 9:16 / 自由，可加署名水印
+                Button {
+                    Haptics.tap()
+                    dismissKeyboard()
+                    showLongImage = true
+                } label: { circleIcon("photo.on.rectangle", dim: true) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("导出长图")
 
                 Button {
                     Haptics.tap()
