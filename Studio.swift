@@ -7,7 +7,6 @@ import LocalAuthentication
 struct StudioStats {
     var bytes = 0
     var images = 0
-    var snapshots = 0
     var pages = 0
     var entries = 0
     var words = 0
@@ -24,16 +23,12 @@ func studioStamp() -> String {
     return f.string(from: Date())
 }
 
-func studioStampText(_ name: String) -> String {
-    // snapshot-20261213-231500.json -> 2026-12-13 23:15
-    let s = name.replacingOccurrences(of: "snapshot-", with: "").replacingOccurrences(of: ".json", with: "")
-    guard s.count >= 13 else { return s }
-    let y = s.prefix(4)
-    let m = s.dropFirst(4).prefix(2)
-    let dd = s.dropFirst(6).prefix(2)
-    let hh = s.dropFirst(9).prefix(2)
-    let mm = s.dropFirst(11).prefix(2)
-    return "\(y)-\(m)-\(dd) \(hh):\(mm)"
+/// 当前版本号，例如 “1.1 (43)”，构建号与 Actions 的运行编号一致，方便区分安装包。
+var studioVersionText: String {
+    let info = Bundle.main.infoDictionary
+    let v = (info?["CFBundleShortVersionString"] as? String) ?? "1.0"
+    let b = (info?["CFBundleVersion"] as? String) ?? "1"
+    return "\(v) (\(b))"
 }
 
 /// 把图片按「填满」方式画进矩形并裁掉溢出部分，用于 PDF 里的背景和条目图片。
@@ -72,58 +67,13 @@ enum StudioAuth {
     }
 }
 
-// MARK: - Store 扩展：快照 / 统计 / 导出 / 标签
+// MARK: - Store 扩展：统计 / 导出 / 标签
 
 extension JournalStore {
     private var studioDataURL: URL { folder.appendingPathComponent("journal-data.json") }
-    private var studioSnapshotDir: URL { folder.appendingPathComponent("snapshots", isDirectory: true) }
 
-    // 快照
-    func studioSnapshots() -> [URL] {
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: studioSnapshotDir, includingPropertiesForKeys: nil) else { return [] }
-        return files
-            .filter { $0.pathExtension.lowercased() == "json" }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }
-    }
-
-    func studioMakeSnapshotIfNeeded() {
-        let fm = FileManager.default
-        let list = studioSnapshots()
-        if let newest = list.first,
-           let attrs = try? fm.attributesOfItem(atPath: newest.path),
-           let mod = attrs[.modificationDate] as? Date,
-           Date().timeIntervalSince(mod) < 6 * 3600 {
-            return
-        }
-        studioMakeSnapshot()
-    }
-
-    func studioMakeSnapshot() {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: studioDataURL.path) else { return }
-        try? fm.createDirectory(at: studioSnapshotDir, withIntermediateDirectories: true)
-        let dest = studioSnapshotDir.appendingPathComponent("snapshot-\(studioStamp()).json")
-        try? fm.copyItem(at: studioDataURL, to: dest)
-        // 只保留最近 6 份
-        for old in studioSnapshots().dropFirst(6) {
-            try? fm.removeItem(at: old)
-        }
-    }
-
-    /// 恢复前先把当前内容另存一份，恢复本身可回退。
-    func studioRestoreSnapshot(_ url: URL) -> Bool {
-        guard let d = try? Data(contentsOf: url),
-              let s = try? JSONDecoder().decode(PersistedStore.self, from: d) else { return false }
-        studioMakeSnapshot()
-        let all = [s.draft] + (s.history ?? [])
-        drafts = Array(all.prefix(3))
-        saved = s.savedPages
-        trash = s.trash ?? []
-        currentID = drafts.first?.id
-        writeNow()
-        return true
-    }
+    /// 快照功能已移除，这里留个空实现，供冷启动时调用，不再写任何文件。
+    func studioMakeSnapshotIfNeeded() {}
 
     // 统计
     func studioStats() -> StudioStats {
@@ -136,7 +86,6 @@ extension JournalStore {
                 if u.pathExtension.lowercased() == "jpg" { st.images += 1 }
             }
         }
-        st.snapshots = studioSnapshots().count
         st.pages = saved.count
         var chars = 0
         for p in saved {
@@ -198,13 +147,13 @@ extension JournalStore {
         } catch { return nil }
     }
 
-    /// 全部页面导出 PDF：背景图、标签、条目图片都按原样画进去，跨页时自动翻页。
-    func studioExportPDF() -> URL? {
-        let pages = saved.isEmpty ? drafts : saved
+    /// 导出 PDF：单页或全部，背景图、标签、条目图片都按原样画进去，装不下自动翻页。
+    func studioExportPDF(pages: [JournalPage]) -> URL? {
         guard !pages.isEmpty else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: 595, height: 842)
         let renderer = UIGraphicsPDFRenderer(bounds: bounds)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ArtJournal-\(studioStamp()).pdf")
+        let prefix = pages.count == 1 ? "ArtJournal-page" : "ArtJournal"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(studioStamp()).pdf")
         let titleFont = UIFont.systemFont(ofSize: 24, weight: .semibold)
         let bodyFont = UIFont.systemFont(ofSize: 13)
         let smallFont = UIFont.systemFont(ofSize: 12)
@@ -284,6 +233,16 @@ extension JournalStore {
             return nil
         }
     }
+
+    /// 全部页面导出
+    func studioExportPDF() -> URL? {
+        studioExportPDF(pages: saved.isEmpty ? drafts : saved)
+    }
+
+    /// 只导出指定的某一页
+    func studioExportPDF(page: JournalPage) -> URL? {
+        studioExportPDF(pages: [page])
+    }
 }
 
 // MARK: - 锁屏
@@ -321,6 +280,11 @@ struct StudioLockView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 6)
+
+                Text("v\(studioVersionText)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.35))
+                    .padding(.top, 10)
             }
         }
         .onAppear {
@@ -389,6 +353,55 @@ struct StudioTagsView: View {
     }
 }
 
+// MARK: - 单页选择（导出某一页 PDF 用）
+
+struct StudioPagePickerView: View {
+    @EnvironmentObject var store: JournalStore
+    @Environment(\.dismiss) private var dismiss
+    var onPick: (JournalPage) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if store.saved.isEmpty {
+                    Text("NAVI 里还没有保存的页面")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.saved) { p in
+                        Button {
+                            onPick(p)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(p.title.isEmpty ? "无标题" : p.title)
+                                        .lineLimit(1)
+                                    Text(minuteFmt.string(from: p.savedAt))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text("\(p.entries.count) 条")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle("选择要导出的页面")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - 设置面板
 
 struct StudioSettingsView: View {
@@ -396,10 +409,11 @@ struct StudioSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("studio.lock.enabled") private var lockEnabled = false
     @State private var stats = StudioStats()
-    @State private var snaps: [URL] = []
     @State private var pdfURL: URL? = nil
+    @State private var singlePDF: URL? = nil
     @State private var jsonURL: URL? = nil
     @State private var showTags = false
+    @State private var showPicker = false
     @State private var toast: String? = nil
 
     var body: some View {
@@ -456,41 +470,20 @@ struct StudioSettingsView: View {
                     }
                 }
 
-                Section("快照") {
-                    Button("立即备份一份") {
-                        store.studioMakeSnapshot()
-                        toast = "已备份"
-                        refresh()
-                    }
-                    if snaps.isEmpty {
-                        Text("还没有快照").font(.footnote).foregroundStyle(.secondary)
-                    } else {
-                        ForEach(snaps, id: \.self) { url in
-                            Button {
-                                if store.studioRestoreSnapshot(url) {
-                                    toast = "已恢复"
-                                    refresh()
-                                } else {
-                                    toast = "恢复失败"
-                                }
-                            } label: {
-                                HStack {
-                                    Text(studioStampText(url.lastPathComponent))
-                                    Spacer()
-                                    Text("恢复").font(.footnote).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-
                 Section("导出") {
                     Button("全部页面导出 PDF") {
                         pdfURL = store.studioExportPDF()
                         if pdfURL == nil { toast = "没有可导出的页面" }
                     }
                     if let u = pdfURL {
-                        ShareLink(item: u) { Text("分享 PDF 文件") }
+                        ShareLink(item: u) { Text("分享全部 PDF") }
+                    }
+                    Button("选择单页导出 PDF") {
+                        singlePDF = nil
+                        showPicker = true
+                    }
+                    if let u = singlePDF {
+                        ShareLink(item: u) { Text("分享单页 PDF") }
                     }
                     Button("导出存档 JSON") {
                         jsonURL = store.studioExportJSON()
@@ -512,6 +505,11 @@ struct StudioSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("版本") {
+                    row("App 版本", studioVersionText)
+                    row("构建号", (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "1")
+                }
+
                 if let t = toast {
                     Section {
                         Text(t).font(.footnote).foregroundStyle(.secondary)
@@ -529,11 +527,17 @@ struct StudioSettingsView: View {
         .sheet(isPresented: $showTags) {
             StudioTagsView().environmentObject(store)
         }
+        .sheet(isPresented: $showPicker) {
+            StudioPagePickerView { page in
+                singlePDF = store.studioExportPDF(page: page)
+                if singlePDF == nil { toast = "导出失败" }
+            }
+            .environmentObject(store)
+        }
     }
 
     private func refresh() {
         stats = store.studioStats()
-        snaps = store.studioSnapshots()
     }
 
     private func row(_ label: String, _ value: String) -> some View {
