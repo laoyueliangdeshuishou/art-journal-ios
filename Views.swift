@@ -251,6 +251,12 @@ struct PageContent: View {
     var showDate: Bool = false
     @State private var kb: CGFloat = 0
     @State private var newTag = ""
+    @Environment(\.pageLight) private var pageLight
+
+    /// 作品页的文字颜色：浅色页用黑，深色页用白；导出永远深色
+    private func ink(_ alpha: Double) -> Color {
+        pageLight ? Color.black.opacity(alpha) : Color.white.opacity(alpha)
+    }
 
     /// 条目本体拖动排序：把拖动的那一条移到目标条目前面（或后面）
     private func moveEntry(dragged: String?, before target: UUID) -> Bool {
@@ -281,7 +287,7 @@ struct PageContent: View {
                         if editing {
                             Image(systemName: "line.3.horizontal")
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.5))
+                                .foregroundStyle(ink(0.5))
                                 .padding(.horizontal, 8).padding(.vertical, 5)
                                 .background(.ultraThinMaterial, in: Capsule())
                                 .padding(.trailing, 20).padding(.top, 18)
@@ -302,14 +308,14 @@ struct PageContent: View {
                     } label: {
                         Label("新增条目", systemImage: "plus.circle")
                             .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.45))
+                            .foregroundStyle(ink(0.45))
                             .padding(.horizontal, 20).padding(.top, 20)
                     }
                     .accessibilityLabel("新增条目")
                 }
                 if showDate {
                     Text(minuteFmt.string(from: page.savedAt))
-                        .font(.caption2).foregroundStyle(.white.opacity(0.25))
+                        .font(.caption2).foregroundStyle(ink(0.25))
                         .padding(.horizontal, 20).padding(.top, 24)
                 }
                 Color.clear.frame(height: 100 + kb)
@@ -332,13 +338,13 @@ struct PageContent: View {
             Group {
                 if editing {
                     TextField("标题", text: $page.title, axis: .vertical)
-                        .font(.system(size: 30, weight: .bold)).foregroundStyle(.white).tint(.white)
+                        .font(.system(size: 30, weight: .bold)).foregroundStyle(ink(1.0)).tint(ink(0.9))
                 } else {
                     Text(page.title)
-                        .font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
+                        .font(.system(size: 30, weight: .bold)).foregroundStyle(ink(1.0))
                 }
             }
-            Text("•").font(.title2).foregroundStyle(.white.opacity(0.45))
+            Text("•").font(.title2).foregroundStyle(ink(0.45))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20).padding(.bottom, 22)
@@ -351,12 +357,12 @@ struct PageContent: View {
                 TextField("引言", text: $page.openingQuote, axis: .vertical)
                     .font(page.quoteFont)
                     .multilineTextAlignment(page.quoteTextAlignment)
-                    .foregroundStyle(.white.opacity(0.85)).tint(.white)
+                    .foregroundStyle(ink(0.85)).tint(ink(0.9))
             } else {
                 Text(page.openingQuote)
                     .font(page.quoteFont)
                     .multilineTextAlignment(page.quoteTextAlignment)
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(ink(0.85))
             }
         }
         .frame(maxWidth: .infinity, alignment: page.quoteFrameAlignment)
@@ -364,7 +370,7 @@ struct PageContent: View {
         .padding(.trailing, page.hasQuoteBar && page.quoteAlignment == "trailing" ? 14 : 0)
         .overlay(alignment: page.quoteBarAlignment) {
             if page.hasQuoteBar {
-                Rectangle().fill(.white.opacity(0.3)).frame(width: 2)
+                Rectangle().fill(ink(0.3)).frame(width: 2)
             }
         }
         .padding(.horizontal, 20).padding(.top, 20)
@@ -388,13 +394,13 @@ struct PageContent: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("删除标签 \(t)")
                         }
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(ink(0.8))
                         .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(.white.opacity(0.12), in: Capsule())
+                        .background(ink(0.12), in: Capsule())
                     }
                     TextField("添加标签", text: $newTag)
                         .font(.caption2)
-                        .foregroundStyle(.white).tint(.white)
+                        .foregroundStyle(ink(1.0)).tint(ink(0.9))
                         .frame(width: 88)
                         .submitLabel(.done)
                         .onSubmit { addTag() }
@@ -409,9 +415,9 @@ struct PageContent: View {
                     ForEach(page.tags, id: \.self) { t in
                         Text("#\(t)")
                             .font(.caption2.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(ink(0.55))
                             .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(.white.opacity(0.08), in: Capsule())
+                            .background(ink(0.08), in: Capsule())
                     }
                 }
                 .padding(.horizontal, 20)
@@ -466,6 +472,7 @@ struct ExportView: View {
                 .frame(width: sw)
             }
             .environment(\.colorScheme, .dark)
+            .environment(\.pageLight, false)
     }
 }
 
@@ -473,6 +480,7 @@ struct ExportView: View {
 
 struct IHORPage: View {
     @EnvironmentObject var store: JournalStore
+    @Environment(\.pageLight) private var pageLight
     let pageID: UUID
     let editing: Bool
 
@@ -495,16 +503,21 @@ struct IHORPage: View {
                         offset: binding.wrappedValue.backgroundOffsetValue
                     )
                 } else {
-                    Color(white: 0.08)
+                    // 浅色作品页：没有背景图时用浅纸色，文字才看得见
+                    (pageLight ? Color(white: 0.97) : Color(white: 0.08))
                 }
             }
             .frame(width: sw, height: sh)
             .clipped()
             .allowsHitTesting(false)
 
-            LinearGradient(stops: binding.wrappedValue.maskGradientStops, startPoint: .top, endPoint: .bottom)
-                .frame(width: sw, height: sh)
-                .allowsHitTesting(false)
+            LinearGradient(
+                stops: binding.wrappedValue.maskGradientStops(light: pageLight),
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(width: sw, height: sh)
+            .allowsHitTesting(false)
 
             ScrollView(showsIndicators: false) {
                 PageContent(page: binding, editing: editing, width: sw, topInset: sh * 0.38)
@@ -529,6 +542,8 @@ struct IHORPage: View {
 
 struct IHORView: View {
     @EnvironmentObject var store: JournalStore
+    @Environment(\.colorScheme) private var systemScheme
+    @AppStorage("studio.appearance") private var appearance = "dark"
     @State private var editing = false
     @State private var pendingEdit = false
     @State private var bgPick: PhotosPickerItem?
@@ -541,6 +556,10 @@ struct IHORView: View {
     @State private var showStyle = false
     @State private var showHiddenHint = false
     @State private var showBgAdjust = false
+
+    private var pageLight: Bool {
+        AppTheme.isLight(appearance: appearance, scheme: systemScheme)
+    }
 
     private var curID: UUID { pos ?? store.currentID ?? store.drafts[0].id }
 
@@ -600,7 +619,7 @@ struct IHORView: View {
                     VStack(spacing: 6) {
                         ForEach(store.drafts) { p in
                             Circle()
-                                .fill(Color.white.opacity(p.id == curID ? 0.9 : 0.25))
+                                .fill(Color.ink(p.id == curID ? 0.9 : 0.25))
                                 .frame(width: 5, height: 5)
                         }
                     }
@@ -615,7 +634,7 @@ struct IHORView: View {
                 Spacer()
                 Text(toastText)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.ink(0.95))
                     .padding(.horizontal, 16).padding(.vertical, 8)
                     .background(.ultraThinMaterial, in: Capsule())
                     .padding(.bottom, 95)
@@ -628,7 +647,7 @@ struct IHORView: View {
             if store.uiHidden && showHiddenHint {
                 Text("双击屏幕恢复界面")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(Color.ink(0.65))
                     .padding(.horizontal, 16).padding(.vertical, 9)
                     .background(.ultraThinMaterial, in: Capsule())
                     .transition(.opacity)
@@ -636,6 +655,7 @@ struct IHORView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.pageLight, pageLight)
         .overlay(alignment: .topTrailing) {
             if !store.uiHidden {
                 toolbarButtons
@@ -652,7 +672,7 @@ struct IHORView: View {
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .background(.ultraThinMaterial, in: Capsule())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.ink(0.95))
                     }
                     .accessibilityLabel("更换背景图片")
                     .onChange(of: bgPick) { _, item in
@@ -684,7 +704,7 @@ struct IHORView: View {
                                 .font(.caption.weight(.medium))
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .background(.ultraThinMaterial, in: Capsule())
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Color.ink(0.95))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("调整背景图位置")
@@ -738,7 +758,7 @@ struct IHORView: View {
             .font(.system(size: 13, weight: weight))
             .frame(width: 42, height: 42)
             .background(.ultraThinMaterial, in: Circle())
-            .foregroundStyle(tint ?? (dim ? Color.white.opacity(0.6) : Color.white))
+            .foregroundStyle(tint ?? Color.ink(dim ? 0.6 : 1.0))
     }
 
     // 按钮间距 24pt，每个 42pt 触控区，不再互相挤压
@@ -810,8 +830,8 @@ struct IHORView: View {
                     Text("保存到NAVI")
                         .font(.caption.weight(.bold))
                         .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(.white, in: Capsule())
-                        .foregroundStyle(.black)
+                        .background(Color.ink(0.9), in: Capsule())
+                        .foregroundStyle(Color.paper)
                 }
                 .accessibilityLabel("保存到 NAVI")
 
@@ -836,7 +856,7 @@ struct IHORView: View {
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .background(.ultraThinMaterial, in: Capsule())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.ink(0.95))
                 }
                 .accessibilityLabel("进入编辑")
             }
@@ -932,7 +952,7 @@ struct StyleSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityLabel("外观模式")
-                    Text("页面本身始终按作品配色显示；浅色作用于 NAVI、卡片和设置。")
+                    Text("IHOR 作品页、NAVI、卡片和设置都会跟随；导出到相册的图片和 PDF 仍按深色成品输出。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -964,6 +984,7 @@ struct StyleSheet: View {
 
 struct EntryBlock: View {
     @EnvironmentObject var store: JournalStore
+    @Environment(\.pageLight) private var pageLight
     @Binding var page: JournalPage
     let entryID: UUID
     let editing: Bool
@@ -971,6 +992,10 @@ struct EntryBlock: View {
     var onFocusQuote: () -> Void = {}
     @State private var newPics: [PhotosPickerItem] = []
     @FocusState private var quoteFocused: Bool
+
+    private func ink(_ alpha: Double) -> Color {
+        pageLight ? Color.black.opacity(alpha) : Color.white.opacity(alpha)
+    }
 
     private var idx: Int? { page.entries.firstIndex { $0.id == entryID } }
 
@@ -1027,7 +1052,7 @@ struct EntryBlock: View {
                             if let img = store.thumb(named: name, side: 66) {
                                 Image(uiImage: img).resizable().scaledToFill()
                             } else {
-                                Color.white.opacity(0.06)
+                                Color.ink(0.06)
                             }
                         }
                         .frame(width: 66, height: 66)
@@ -1056,9 +1081,9 @@ struct EntryBlock: View {
                 PhotosPicker(selection: $newPics, matching: .images) {
                     Label("添加", systemImage: "photo.badge.plus")
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(ink(0.45))
                         .frame(width: 66, height: 66)
-                        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(ink(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .accessibilityLabel("添加图片")
             }
@@ -1092,9 +1117,9 @@ struct EntryBlock: View {
                 Group {
                     if editing {
                         TextField("O_O", text: field(\.category))
-                            .multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.6)).tint(.white)
+                            .multilineTextAlignment(.center).foregroundStyle(ink(0.6)).tint(ink(0.9))
                     } else {
-                        Text(e.category).foregroundStyle(.white.opacity(0.6))
+                        Text(e.category).foregroundStyle(ink(0.6))
                     }
                 }
                 .font(.system(size: 14, weight: .light))
@@ -1109,12 +1134,12 @@ struct EntryBlock: View {
                             .focused($quoteFocused)
                             .font(page.quoteFont)
                             .multilineTextAlignment(page.quoteTextAlignment)
-                            .foregroundStyle(.white.opacity(0.85)).tint(.white)
+                            .foregroundStyle(ink(0.85)).tint(ink(0.9))
                     } else {
                         Text(e.quote)
                             .font(page.quoteFont)
                             .multilineTextAlignment(page.quoteTextAlignment)
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(ink(0.85))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: page.quoteFrameAlignment)
@@ -1122,7 +1147,7 @@ struct EntryBlock: View {
                 .padding(.trailing, page.hasQuoteBar && page.quoteAlignment == "trailing" ? 14 : 0)
                 .overlay(alignment: page.quoteBarAlignment) {
                     if page.hasQuoteBar {
-                        Rectangle().fill(.white.opacity(0.3)).frame(width: 2)
+                        Rectangle().fill(ink(0.3)).frame(width: 2)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -1417,47 +1442,80 @@ struct PageCard: View {
         .padding(.horizontal, 16)
     }
 
-    // 卡片顶部：背景图整张铺满，标题压在下方渐变上；设置里关掉就变回纯色块
+    /// 卡片顶图：开着开关就显示这一页的背景图；关掉就退回到这一页条目的第一张图
+    private var heroImageName: String? {
+        if naviShowsBackground, let n = page.backgroundImageName { return n }
+        for e in page.entries {
+            if let n = e.imageNames.first { return n }
+        }
+        return nil
+    }
+
+    private var isPageBackgroundImage: Bool {
+        naviShowsBackground && page.backgroundImageName != nil && heroImageName == page.backgroundImageName
+    }
+
+    // 卡片顶部：有图就铺满图，标题压在下方渐变上；一张图都没有就退成文字头部，不再留空色块
+    @ViewBuilder
     private var heroBlock: some View {
-        ZStack(alignment: .bottomLeading) {
-            Group {
-                if naviShowsBackground,
-                   let n = page.backgroundImageName,
-                   let img = store.thumb(named: n, side: 480) ?? store.uiImage(named: n) {
-                    PageBackgroundImage(
-                        image: img,
-                        scale: page.backgroundScaleValue,
-                        offset: page.backgroundOffsetValue
-                    )
-                } else if naviShowsBackground && page.backgroundImageName != nil {
-                    LinearGradient(colors: [Color(white: 0.24), Color(white: 0.12)], startPoint: .top, endPoint: .bottom)
-                } else {
-                    Rectangle().fill(Color(white: 0.14))
-                }
+        if let name = heroImageName,
+           let img = store.thumb(named: name, side: 480) ?? store.uiImage(named: name) {
+            ZStack(alignment: .bottomLeading) {
+                PageBackgroundImage(
+                    image: img,
+                    scale: isPageBackgroundImage ? page.backgroundScaleValue : 1,
+                    offset: isPageBackgroundImage ? page.backgroundOffsetValue : .zero
+                )
+                .frame(width: cardW, height: 156)
+                .clipped()
+
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .clear, location: 0.42),
+                        .init(color: .black.opacity(0.5), location: 0.72),
+                        .init(color: .black.opacity(0.88), location: 1)
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .frame(width: cardW, height: 156)
+
+                heroTitle.on("white")
             }
             .frame(width: cardW, height: 156)
             .clipped()
-
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .clear, location: 0.42),
-                    .init(color: .black.opacity(0.5), location: 0.72),
-                    .init(color: .black.opacity(0.88), location: 1)
-                ],
-                startPoint: .top, endPoint: .bottom
-            )
+        } else if page.backgroundImageName != nil && naviShowsBackground {
+            // 有背景图但还没解出来：先用渐变占位，避免闪白
+            ZStack(alignment: .bottomLeading) {
+                LinearGradient(colors: [Color(white: 0.24), Color(white: 0.12)], startPoint: .top, endPoint: .bottom)
+                    .frame(width: cardW, height: 156)
+                heroTitle.on("white")
+            }
             .frame(width: cardW, height: 156)
-
-            VStack(alignment: .leading, spacing: 2) {
+            .clipped()
+        } else {
+            // 没有任何图：直接用标题当头部，卡片里不会再出现一块空的深色方块
+            HStack(spacing: 6) {
                 Text(page.title)
                     .font(.system(size: cardTitleSize, weight: .bold))
-                    .foregroundStyle(.white).lineLimit(1)
-                Text("•").font(.caption2).foregroundStyle(.white.opacity(0.4))
-            }.padding(12)
+                    .foregroundStyle(Color.ink(0.9))
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 2)
         }
-        .frame(width: cardW, height: 156)
-        .clipped()
+    }
+
+    private var heroTitle: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(page.title)
+                .font(.system(size: cardTitleSize, weight: .bold))
+                .foregroundStyle(.white).lineLimit(1)
+            Text("•").font(.caption2).foregroundStyle(.white.opacity(0.4))
+        }
+        .padding(12)
     }
 
     private var openingQuoteBlock: some View {
@@ -1564,6 +1622,8 @@ struct PageCard: View {
 struct PageDetailView: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var systemScheme
+    @AppStorage("studio.appearance") private var appearance = "dark"
     let pageID: UUID
     @State private var editing = false
     @State private var hidden = false
@@ -1577,6 +1637,10 @@ struct PageDetailView: View {
     @State private var showStyle = false
     @State private var showHiddenHint = false
     @State private var showBgAdjust = false
+
+    private var pageLight: Bool {
+        AppTheme.isLight(appearance: appearance, scheme: systemScheme)
+    }
 
     private var page: JournalPage? { store.saved.first { $0.id == pageID } }
 
@@ -1620,9 +1684,12 @@ struct PageDetailView: View {
             ZStack(alignment: .topLeading) {
                 background(w: w, h: h)
 
-                LinearGradient(stops: page?.maskGradientStops ?? maskStops(1.0), startPoint: .top, endPoint: .bottom)
-                    .frame(width: w, height: h)
-                    .allowsHitTesting(false)
+                LinearGradient(
+                    stops: page?.maskGradientStops(light: pageLight) ?? maskStops(1.0, light: pageLight),
+                    startPoint: .top, endPoint: .bottom
+                )
+                .frame(width: w, height: h)
+                .allowsHitTesting(false)
 
                 ScrollView(showsIndicators: false) {
                     PageContent(page: pageBinding, editing: editing, width: w, topInset: h * 0.36, showDate: true)
@@ -1665,7 +1732,7 @@ struct PageDetailView: View {
                 if hidden && showHiddenHint {
                     Text("双击屏幕恢复界面")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(Color.ink(0.65))
                         .padding(.horizontal, 16).padding(.vertical, 9)
                         .background(.ultraThinMaterial, in: Capsule())
                         .frame(width: w, height: h)
@@ -1677,7 +1744,7 @@ struct PageDetailView: View {
                     Spacer()
                     Text(toastText)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.ink(0.95))
                         .padding(.horizontal, 16).padding(.vertical, 8)
                         .background(.ultraThinMaterial, in: Capsule())
                         .padding(.bottom, 60)
@@ -1694,8 +1761,8 @@ struct PageDetailView: View {
             .clipped()
         }
         .ignoresSafeArea()
-        .background(Color.black)
-        .preferredColorScheme(.dark)
+        .environment(\.pageLight, pageLight)
+        .background(pageLight ? Color.white : Color.black)
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.image])
         }
@@ -1728,7 +1795,8 @@ struct PageDetailView: View {
             .frame(width: w, height: h)
             .allowsHitTesting(false)
         } else {
-            Color(white: 0.08).frame(width: w, height: h)
+            (pageLight ? Color(white: 0.97) : Color(white: 0.08))
+                .frame(width: w, height: h)
         }
     }
 
@@ -1737,7 +1805,7 @@ struct PageDetailView: View {
             .font(.system(size: 13, weight: .medium))
             .frame(width: 42, height: 42)
             .background(.ultraThinMaterial, in: Circle())
-            .foregroundStyle(dim ? Color.white.opacity(0.6) : Color.white)
+            .foregroundStyle(Color.ink(dim ? 0.6 : 1.0))
     }
 
     private func topBar(w: CGFloat) -> some View {
@@ -1752,7 +1820,7 @@ struct PageDetailView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .frame(width: 42, height: 42)
                         .background(.ultraThinMaterial, in: Circle())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.ink(1.0))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("返回")
@@ -1763,7 +1831,7 @@ struct PageDetailView: View {
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .background(.ultraThinMaterial, in: Capsule())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.ink(0.95))
                     }
                     .accessibilityLabel("更换背景图片")
                     .onChange(of: bgPick) { _, item in
@@ -1794,7 +1862,7 @@ struct PageDetailView: View {
                                 .font(.caption.weight(.medium))
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .background(.ultraThinMaterial, in: Capsule())
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Color.ink(0.95))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("调整背景图位置")
@@ -1876,7 +1944,7 @@ struct PageDetailView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .background(.ultraThinMaterial, in: Capsule())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.ink(0.95))
                     }
                     .accessibilityLabel("进入编辑")
                 }
