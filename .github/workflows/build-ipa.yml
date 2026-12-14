@@ -19,6 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Apply pending source fix (one-time)
+        run: python3 .github/apply_pending_fix.py
+
       - name: Select Xcode
         run: |
           XCODE=$(ls /Applications | grep "^Xcode" | sort -V | tail -1)
