@@ -38,6 +38,12 @@ struct ActivityView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
+/// 分享一个文件（比如单页导出的 PDF）
+struct ShareFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 // MARK: - Undo banner
 
 struct UndoBanner: View {
@@ -1295,23 +1301,41 @@ struct PageCard: View {
         .padding(.horizontal, 16)
     }
 
+    // 顶部通栏：背景图整张铺满（不再是一道窄黑条），标题压在底部渐变上
     private var heroBlock: some View {
         ZStack(alignment: .bottomLeading) {
             Group {
-                if page.backgroundImageName != nil {
-                    AdaptiveImageTile(imageName: page.backgroundImageName ?? "", height: 100, width: cardW, corner: 0)
+                if let n = page.backgroundImageName,
+                   let img = store.thumb(named: n, side: 480) ?? store.uiImage(named: n) {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else if page.backgroundImageName != nil {
+                    LinearGradient(colors: [Color(white: 0.24), Color(white: 0.12)], startPoint: .top, endPoint: .bottom)
                 } else {
                     Rectangle().fill(Color(white: 0.14))
-                        .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100)
                 }
             }
-            LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
-                .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100)
+            .frame(width: cardW, height: 156)
+            .clipped()
+
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .clear, location: 0.42),
+                    .init(color: .black.opacity(0.5), location: 0.72),
+                    .init(color: .black.opacity(0.88), location: 1)
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+            .frame(width: cardW, height: 156)
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(page.title).font(.system(size: 15, weight: .bold)).foregroundStyle(.white).lineLimit(1)
                 Text("•").font(.caption2).foregroundStyle(.white.opacity(0.4))
-            }.padding(12)
+            }
+            .padding(12)
         }
+        .frame(width: cardW, height: 156)
+        .clipped()
     }
 
     private var openingQuoteBlock: some View {
@@ -1429,6 +1453,7 @@ struct PageDetailView: View {
     @State private var toastText = ""
     @State private var toastToken = 0
     @State private var shareItem: ShareItem? = nil
+    @State private var pdfFile: ShareFile? = nil
     @State private var showStyle = false
     @State private var showHiddenHint = false
 
@@ -1553,6 +1578,9 @@ struct PageDetailView: View {
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.image])
         }
+        .sheet(item: $pdfFile) { file in
+            ActivityView(items: [file.url])
+        }
         .sheet(isPresented: $showStyle) {
             StyleSheet(page: pageBinding)
                 .environmentObject(store)
@@ -1655,6 +1683,19 @@ struct PageDetailView: View {
                 } label: { circleIcon("square.and.arrow.up") }
                 .buttonStyle(.plain)
                 .accessibilityLabel("分享")
+
+                // 单页导出 PDF：只导出当前这一页
+                Button {
+                    Haptics.tap()
+                    dismissKeyboard()
+                    guard let p = page, let u = store.studioExportPagePDF(p) else {
+                        toast("导出 PDF 失败")
+                        return
+                    }
+                    pdfFile = ShareFile(url: u)
+                } label: { circleIcon("doc.richtext", dim: true) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("导出这一页 PDF")
 
                 Button {
                     Haptics.tap()
