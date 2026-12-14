@@ -371,10 +371,14 @@ struct StudioSettingsView: View {
     @AppStorage("studio.lock.enabled") private var lockEnabled = false
     @AppStorage("studio.appearance") private var appearance = "dark"
     @AppStorage("studio.navi.background") private var naviShowsBackground = true
+    @AppStorage("studio.export.aspect") private var exportAspect = "free"
+    @AppStorage("studio.export.watermark") private var watermarkOn = false
+    @AppStorage("studio.export.watermarkText") private var watermarkText = ""
     @State private var stats = StudioStats()
     @State private var pdfURL: URL? = nil
     @State private var jsonURL: URL? = nil
     @State private var showTags = false
+    @State private var showTagBrowser = false
     @State private var toast: String? = nil
 
     var body: some View {
@@ -387,16 +391,10 @@ struct StudioSettingsView: View {
                         Text("跟随系统").tag("system")
                     }
                     .pickerStyle(.segmented)
-                    Text("浅色模式作用于 NAVI、设置、工具栏和卡片；IHOR 里的作品页仍按原配色显示，导出的图片和 PDF 也不变。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section("NAVI") {
                     Toggle("卡片显示背景图", isOn: $naviShowsBackground)
-                    Text("关掉后卡片不再预览背景图，只显示标题、引言和标签，就是加这个开关之前的模样。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section("关于") {
@@ -474,7 +472,21 @@ struct StudioSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("长图导出") {
+                    Picker("默认比例", selection: $exportAspect) {
+                        Text("3:4").tag("3:4")
+                        Text("9:16").tag("9:16")
+                        Text("自由").tag("free")
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle("加上署名水印", isOn: $watermarkOn)
+                    if watermarkOn {
+                        TextField("署名，比如 @你的名字", text: $watermarkText)
+                    }
+                }
+
                 Section("标签") {
+                    Button("按标签浏览") { showTagBrowser = true }
                     Button("管理标签（\(store.allTags.count)）") { showTags = true }
                 }
 
@@ -501,6 +513,9 @@ struct StudioSettingsView: View {
         .onAppear { refresh() }
         .sheet(isPresented: $showTags) {
             StudioTagsView().environmentObject(store)
+        }
+        .sheet(isPresented: $showTagBrowser) {
+            TagsBrowserView().environmentObject(store)
         }
     }
 
