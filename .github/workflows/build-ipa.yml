@@ -7,6 +7,11 @@ on:
 permissions:
   contents: write
 
+env:
+  APP_VERSION: "1.2.0"
+  BUILD_NUMBER: "44"
+  APP_NAME: ArtJournal
+
 jobs:
   build:
     runs-on: macos-latest
@@ -38,21 +43,39 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      - name: Apply ad-hoc signature
-        run: |
-          APP="build/Build/Products/Release-iphoneos/ArtJournal.app"
-          codesign --force --sign - "$APP"
-          codesign --verify "$APP"
-
+      # 不在这里做 ad-hoc 签名：ipa 是给签名工具重新签的，留成未签名包最省事
       - name: Package IPA
         run: |
+          APP="build/Build/Products/Release-iphoneos/${APP_NAME}.app"
+          test -d "$APP" || { echo "::error::找不到构建产物 $APP"; exit 1; }
+
+          # 万一构建产物里缺 Info.plist，用仓库模板补齐，否则签名工具识别不了主包
+          if [ ! -f "$APP/Info.plist" ]; then
+            echo "warning: 产物里没有 Info.plist，用模板补齐"
+            cp Info.plist "$APP/Info.plist"
+            plutil -replace CFBundleExecutable -string "$APP_NAME" "$APP/Info.plist"
+            plutil -replace CFBundleIdentifier -string "com.artjournal.app" "$APP/Info.plist"
+            plutil -replace CFBundleName -string "$APP_NAME" "$APP/Info.plist"
+            plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$APP/Info.plist"
+            plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP/Info.plist"
+          fi
+
+          rm -rf Payload ArtJournal.ipa
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/ArtJournal.app Payload/
-          zip -qr ArtJournal.ipa Payload
-          APP="build/Build/Products/Release-iphoneos/ArtJournal.app"
+          cp -R "$APP" Payload/
+          # ditto 打出来的结构和 Xcode 导出的 ipa 一致（带目录条目、不带扩展属性）
+          ditto -c -k --norsrc --noextattr --keepParent Payload ArtJournal.ipa
+
+          echo "---- ipa 内容前 25 行 ----"
+          unzip -l ArtJournal.ipa | head -25
+          if ! unzip -l ArtJournal.ipa | grep -q "^.*Payload/${APP_NAME}.app/Info.plist$"; then
+            echo "::error::ipa 结构异常：缺少 Payload/${APP_NAME}.app/Info.plist"
+            exit 1
+          fi
+
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
           BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
-          echo "APP_VERSION=$VERSION ($BUILD)" >> "$GITHUB_ENV"
+          echo "APP_VERSION_LABEL=$VERSION ($BUILD)" >> "$GITHUB_ENV"
           echo "TAG=build-${{ github.run_number }}-$BUILD" >> "$GITHUB_ENV"
 
       - name: Upload IPA
@@ -68,6 +91,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$TAG" ArtJournal.ipa \
-            --title "ArtJournal $APP_VERSION" \
-            --notes "自动构建 #${{ github.run_number }}，版本 $APP_VERSION。直接下载 ArtJournal.ipa 用签名工具安装。" \
+            --title "ArtJournal $APP_VERSION_LABEL" \
+            --notes "自动构建 #${{ github.run_number }}，版本 $APP_VERSION_LABEL。直接下载 ArtJournal.ipa 用签名工具安装。" \
             --latest
