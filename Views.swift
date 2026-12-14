@@ -1073,10 +1073,16 @@ struct EntryBlock: View {
         return store.rootImageName(of: n)
     }
 
-    /// 页面上这块图的真实比例：虚线框按它显示，几行几张都算得出来
-    private var displayAspect: Double {
-        let n = max(1, page.entries.first(where: { $0.id == entryID })?.imageNames.count ?? 1)
-        let tileW: CGFloat = n == 1 ? width : (n == 2 ? (width - 2) / 2 : (width - 4) / 3)
+    /// 单张图在页面上的真实显示比例：按它所在行的实际图片数计算。
+    /// 例如第 4 张独占一行时是整行宽矩形，不会误用 3 列图的窄比例。
+    private func displayAspect(for name: String) -> Double {
+        let names = page.entries.first(where: { $0.id == entryID })?.imageNames ?? []
+        guard let index = names.firstIndex(of: name) else {
+            return max(0.2, Double(width / 160))
+        }
+        let rowStart = (index / 3) * 3
+        let rowCount = min(3, names.count - rowStart)
+        let tileW: CGFloat = rowCount == 1 ? width : (rowCount == 2 ? (width - 2) / 2 : (width - 4) / 3)
         return max(0.2, Double(tileW / 160))
     }
 
@@ -1312,7 +1318,7 @@ struct EntryBlock: View {
             get: { cropName != nil },
             set: { if !$0 { cropName = nil } }
         )) {
-            ImageCropSheet(imageName: cropSourceName, displayAspect: displayAspect) { img in
+            ImageCropSheet(imageName: cropSourceName, displayAspect: displayAspect(for: cropName ?? cropSourceName)) { img in
                 applyCrop(img, of: cropName)
             }
             .environmentObject(store)
