@@ -165,11 +165,6 @@ struct MainView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
             }
 
-            if !keyboardUp && !store.uiHidden {
-                settingsButton
-                    .transition(.opacity)
-            }
-
             UndoBanner(bottom: max(safeBottom, 20) + 70)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -261,35 +256,38 @@ struct MainView: View {
         return .ambient(from: img)
     }
 
-    private var settingsButton: some View {
-        HStack {
-            Spacer()
-            Button {
-                Haptics.tap()
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.ink(0.75))
-                    .frame(width: 38, height: 38)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("设置")
-            .padding(.trailing, 16)
-        }
-        .padding(.bottom, max(safeBottom, 20) + 64)
-    }
-
     private var tabBar: some View {
         HStack(spacing: 0) {
             tabBtn("IHOR", 0)
             tabBtn("NAVI", 1)
+            settingsTabBtn
         }
         .padding(4)
-        .frame(width: 200, height: 48)
+        .frame(width: 270, height: 48)
         .glassCapsule()
         .padding(.bottom, max(safeBottom, 20) + 2)
+    }
+
+    private var settingsTabBtn: some View {
+        Button {
+            Haptics.tap()
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                showSettings = true
+            }
+        } label: {
+            Text("O-O")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .tracking(2)
+                .foregroundStyle(Color.ink(0.72))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // 独立的小尺寸交互式液态玻璃，不再只依赖外层导航栏材质。
+        .glassCapsule()
+        .accessibilityLabel("O-O")
+        .accessibilityHint("打开设置")
     }
 
     private func tabBtn(_ label: String, _ idx: Int) -> some View {

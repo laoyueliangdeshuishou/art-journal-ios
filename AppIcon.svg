@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#111a2d"/>
+      <stop offset=".55" stop-color="#080d19"/>
+      <stop offset="1" stop-color="#171326"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".52" cy=".55" r=".58">
+      <stop offset="0" stop-color="#4b6c9c" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#17223a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pageL" x1="0" y1="0" x2=".8" y2="1">
+      <stop offset="0" stop-color="#fff4d9"/>
+      <stop offset=".6" stop-color="#f4dfbb"/>
+      <stop offset="1" stop-color="#d9b98d"/>
+    </linearGradient>
+    <linearGradient id="pageR" x1=".1" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#fff5df"/>
+      <stop offset=".65" stop-color="#f2d9b2"/>
+      <stop offset="1" stop-color="#d0a879"/>
+    </linearGradient>
+    <linearGradient id="paint" x1="0" y1="0" x2="1" y2=".2">
+      <stop offset="0" stop-color="#22c5bd"/>
+      <stop offset=".28" stop-color="#368ed0"/>
+      <stop offset=".53" stop-color="#7563d9"/>
+      <stop offset=".76" stop-color="#d77ac5"/>
+      <stop offset="1" stop-color="#f1b46b"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff0b9"/>
+      <stop offset=".45" stop-color="#c98b43"/>
+      <stop offset="1" stop-color="#80502c"/>
+    </linearGradient>
+    <linearGradient id="brush" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#283246"/>
+      <stop offset=".5" stop-color="#090e1a"/>
+      <stop offset="1" stop-color="#4c5366"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="24"/>
+      <feOffset dy="24"/>
+      <feComponentTransfer><feFuncA type="linear" slope=".55"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="30"/>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#glow)"/>
+  <ellipse cx="515" cy="655" rx="370" ry="210" fill="#0b0f1b" opacity=".65" filter="url(#soft)"/>
+  <g filter="url(#shadow)">
+    <path d="M145 402 Q158 363 207 376 L506 448 L518 855 Q472 810 405 793 L132 730 Q106 724 112 693 Z" fill="#9e7959"/>
+    <path d="M512 448 L815 375 Q864 363 878 404 L911 693 Q916 724 888 732 L618 793 Q552 810 512 855 Z" fill="#9a7554"/>
+    <path d="M143 398 Q156 365 202 378 L511 450 L512 851 Q460 807 397 790 L133 722 Q111 716 116 688 Z" fill="url(#pageL)"/>
+    <path d="M512 450 L822 378 Q868 365 881 400 L908 688 Q913 716 888 723 L624 790 Q560 807 512 851 Z" fill="url(#pageR)"/>
+    <path d="M512 450 L512 851" stroke="#b78f67" stroke-width="9" opacity=".65"/>
+    <path d="M146 407 Q164 389 199 398 L494 466" fill="none" stroke="#fff9e9" stroke-width="8" opacity=".72"/>
+    <path d="M530 466 L821 398 Q856 389 876 407" fill="none" stroke="#fff9e9" stroke-width="8" opacity=".7"/>
+  </g>
+  <path d="M184 625 C270 520 350 542 426 594 C507 651 576 621 650 560 C714 508 777 491 844 521"
+        fill="none" stroke="url(#paint)" stroke-width="76" stroke-linecap="round" opacity=".96"/>
+  <path d="M188 650 C286 558 352 574 431 620 C512 665 590 640 664 580 C725 531 785 514 843 538"
+        fill="none" stroke="#fff0df" stroke-width="7" stroke-linecap="round" opacity=".32"/>
+  <g opacity=".9">
+    <circle cx="215" cy="529" r="13" fill="#39c5c1"/>
+    <circle cx="255" cy="568" r="7" fill="#2bafc1"/>
+    <circle cx="291" cy="501" r="5" fill="#6c9ee2"/>
+    <circle cx="334" cy="548" r="6" fill="#5e8bd4"/>
+    <circle cx="760" cy="481" r="6" fill="#dca2ce"/>
+    <circle cx="805" cy="502" r="9" fill="#edb27a"/>
+  </g>
+  <g transform="rotate(28 786 345)">
+    <path d="M777 185 Q786 155 797 185 L814 489 Q797 512 780 489 Z" fill="url(#brush)" stroke="#8991a4" stroke-width="4"/>
+    <path d="M776 410 L815 410 L819 468 L772 468 Z" fill="url(#gold)" stroke="#80552f" stroke-width="3"/>
+    <path d="M776 428 L816 428 M775 447 L817 447" stroke="#fff0c5" stroke-width="4" opacity=".65"/>
+    <path d="M772 468 Q796 535 796 590 Q817 540 819 468 Z" fill="#1b2435"/>
+    <path d="M775 479 Q793 535 796 585 Q806 533 816 478 Q798 498 775 479 Z" fill="url(#paint)"/>
+  </g>
+  <path d="M190 704 Q333 674 493 730" fill="none" stroke="#fff5e7" stroke-width="5" opacity=".26"/>
+</svg>
