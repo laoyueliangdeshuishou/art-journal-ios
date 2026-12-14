@@ -252,6 +252,18 @@ struct PageContent: View {
     @State private var kb: CGFloat = 0
     @State private var newTag = ""
 
+    /// 条目本体拖动排序：把拖动的那一条移到目标条目前面（或后面）
+    private func moveEntry(dragged: String?, before target: UUID) -> Bool {
+        guard let s = dragged, let from = UUID(uuidString: s),
+              let f = page.entries.firstIndex(where: { $0.id == from }),
+              let t = page.entries.firstIndex(where: { $0.id == target }), f != t else { return false }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            page.entries.move(fromOffsets: IndexSet(integer: f), toOffset: t > f ? t + 1 : t)
+        }
+        Haptics.select()
+        return true
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 0) {
@@ -265,6 +277,23 @@ struct PageContent: View {
                         }
                     }
                     .id(entry.id)
+                    .overlay(alignment: .topTrailing) {
+                        if editing {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.5))
+                                .padding(.horizontal, 8).padding(.vertical, 5)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .padding(.trailing, 20).padding(.top, 18)
+                                .draggable(entry.id.uuidString) {
+                                    Text("拖动中").font(.caption2)
+                                }
+                                .accessibilityLabel("拖动这条排序")
+                        }
+                    }
+                    .dropDestination(for: String.self) { items, _ in
+                        moveEntry(dragged: items.first, before: entry.id)
+                    }
                 }
                 if editing {
                     Button {
@@ -424,7 +453,7 @@ struct ExportView: View {
                         } else {
                             Color(white: 0.08).frame(width: sw, height: sh)
                         }
-                        LinearGradient(stops: maskStops(page.overlayOpacity), startPoint: .top, endPoint: .bottom)
+                        LinearGradient(stops: page.maskGradientStops, startPoint: .top, endPoint: .bottom)
                             .frame(width: sw, height: sh)
                     }
                     .frame(width: sw, height: sh)
@@ -466,7 +495,7 @@ struct IHORPage: View {
             .clipped()
             .allowsHitTesting(false)
 
-            LinearGradient(stops: maskStops(binding.wrappedValue.overlayOpacity), startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: binding.wrappedValue.maskGradientStops, startPoint: .top, endPoint: .bottom)
                 .frame(width: sw, height: sh)
                 .allowsHitTesting(false)
 
@@ -778,11 +807,12 @@ struct IHORView: View {
     }
 }
 
-// MARK: - StyleSheet（遮罩强度、字体、字号、对齐）
+// MARK: - StyleSheet（遮罩强度与顶底、字体、字号、对齐、外观）
 
 struct StyleSheet: View {
     @Binding var page: JournalPage
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("studio.appearance") private var appearance = "dark"
 
     private var alignmentBinding: Binding<String> {
         Binding(
@@ -791,19 +821,25 @@ struct StyleSheet: View {
         )
     }
 
+    private func sliderRow(_ label: String, value: Binding<Double>, range: ClosedRange<Double>, shown: (Double) -> String) -> some View {
+        HStack(spacing: 12) {
+            Text(label).font(.subheadline)
+            Slider(value: value, in: range)
+                .accessibilityLabel(label)
+            Text(shown(value.wrappedValue))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .trailing)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section("背景遮罩") {
-                    HStack(spacing: 12) {
-                        Text("强度").font(.subheadline)
-                        Slider(value: $page.overlayOpacity, in: 0...1.4)
-                            .accessibilityLabel("遮罩强度")
-                        Text("\(Int(page.overlayOpacity * 100))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, alignment: .trailing)
-                    }
+                    sliderRow("强度", value: $page.overlayOpacity, range: 0...1.4) { "\(Int($0 * 100))%" }
+                    sliderRow("顶部", value: $page.maskTop, range: 0...2) { "\(Int($0 * 100))%" }
+                    sliderRow("底部", value: $page.maskBottom, range: 0...2) { "\(Int($0 * 100))%" }
                 }
 
                 Section("引言排版") {
@@ -815,15 +851,7 @@ struct StyleSheet: View {
                     }
                     .pickerStyle(.segmented)
 
-                    HStack(spacing: 12) {
-                        Text("字号").font(.subheadline)
-                        Slider(value: $page.quoteSize, in: 12...30, step: 1)
-                            .accessibilityLabel("引文字号")
-                        Text("\(Int(page.quoteSize))")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 30, alignment: .trailing)
-                    }
+                    sliderRow("字号", value: $page.quoteSize, range: 12...30) { "\(Int($0))" }
 
                     Picker("对齐", selection: alignmentBinding) {
                         Text("左").tag("leading")
@@ -831,6 +859,19 @@ struct StyleSheet: View {
                         Text("右").tag("trailing")
                     }
                     .pickerStyle(.segmented)
+                }
+
+                Section("外观") {
+                    Picker("模式", selection: $appearance) {
+                        Text("深色").tag("dark")
+                        Text("浅色").tag("light")
+                        Text("跟随系统").tag("system")
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityLabel("外观模式")
+                    Text("页面本身始终按作品配色显示；浅色只作用于列表、卡片和设置。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("预览") {
@@ -848,7 +889,6 @@ struct StyleSheet: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .preferredColorScheme(.dark)
         }
         .presentationDetents([.medium, .large])
     }
@@ -1060,6 +1100,9 @@ struct NAVIView: View {
     @State private var safeTop: CGFloat = 50
     @State private var searchText = ""
     @State private var tagFilter: String? = nil
+    @ScaledMetric(relativeTo: .title) private var naviTitleSize: CGFloat = 26
+    @ScaledMetric(relativeTo: .body) private var searchFontSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption) private var chipFontSize: CGFloat = 11
 
     private var sortedPages: [JournalPage] {
         let base: [JournalPage]
@@ -1083,35 +1126,37 @@ struct NAVIView: View {
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.4))
+                .font(.system(size: 12)).foregroundStyle(Color.ink(0.4))
             TextField("搜索标题、引言、条目、标签", text: $searchText)
-                .font(.system(size: 14)).foregroundStyle(.white).tint(.white)
+                .font(.system(size: searchFontSize))
+                .foregroundStyle(Color.ink(0.9))
+                .tint(Color.ink(0.9))
                 .submitLabel(.search)
                 .accessibilityLabel("搜索内容")
             if !searchText.isEmpty {
                 Button { searchText = "" } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14)).foregroundStyle(.white.opacity(0.4))
+                        .font(.system(size: 14)).foregroundStyle(Color.ink(0.4))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清除搜索")
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
-        .background(.white.opacity(0.08), in: Capsule())
+        .background(Color.ink(0.08), in: Capsule())
         .padding(.horizontal, 16)
     }
 
     private func tagChip(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Text(label)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(active ? Color.black : Color.white.opacity(0.55))
+            .font(.system(size: chipFontSize, weight: .semibold))
+            .foregroundStyle(active ? Color.paper : Color.ink(0.55))
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background {
                 if active {
-                    Capsule().fill(.white)
+                    Capsule().fill(Color.ink(0.85))
                 } else {
-                    Capsule().fill(.white.opacity(0.08))
+                    Capsule().fill(Color.ink(0.08))
                 }
             }
             .contentShape(Capsule())
@@ -1153,9 +1198,9 @@ struct NAVIView: View {
                     if sortedPages.isEmpty {
                         VStack(spacing: 10) {
                             Image(systemName: isSearching ? "magnifyingglass" : (sortMode == .favorites ? "star" : (tagFilter != nil ? "tag" : "bookmark")))
-                                .font(.system(size: 26)).foregroundStyle(.white.opacity(0.2))
+                                .font(.system(size: 26)).foregroundStyle(Color.ink(0.2))
                             Text(emptyHint)
-                                .font(.caption).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.3))
+                                .font(.caption).multilineTextAlignment(.center).foregroundStyle(Color.ink(0.3))
                         }
                         .frame(maxWidth: .infinity).padding(.top, 50)
                     } else {
@@ -1171,7 +1216,7 @@ struct NAVIView: View {
 
             HStack(alignment: .center, spacing: 10) {
                 Text("NAVI")
-                    .font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
+                    .font(.system(size: naviTitleSize, weight: .bold)).foregroundStyle(Color.ink(0.9))
                 Spacer()
                 sortControl
             }
@@ -1180,7 +1225,7 @@ struct NAVIView: View {
             .padding(.bottom, 10)
             .background(
                 LinearGradient(
-                    colors: [.black.opacity(0.65), .clear],
+                    colors: [Color.paper.opacity(0.92), Color.paper.opacity(0)],
                     startPoint: .top, endPoint: .bottom
                 )
                 .ignoresSafeArea()
@@ -1218,7 +1263,7 @@ struct NAVIView: View {
             favBtn
         }
         .padding(3)
-        .background(.white.opacity(0.08), in: Capsule())
+        .background(Color.ink(0.08), in: Capsule())
     }
 
     // 日期：选中时再点一次切换 降序 / 升序
@@ -1226,16 +1271,16 @@ struct NAVIView: View {
         let on = sortMode == .date
         return HStack(spacing: 3) {
             Text("日期")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: chipFontSize, weight: .semibold))
             if on {
                 Image(systemName: dateAscending ? "arrow.up" : "arrow.down")
                     .font(.system(size: 9, weight: .bold))
             }
         }
-        .foregroundStyle(on ? Color.black : Color.white.opacity(0.5))
+        .foregroundStyle(on ? Color.paper : Color.ink(0.5))
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background {
-            if on { Capsule().fill(.white) }
+            if on { Capsule().fill(Color.ink(0.85)) }
         }
         .contentShape(Capsule())
         .onTapGesture {
@@ -1253,11 +1298,11 @@ struct NAVIView: View {
 
     private var favBtn: some View {
         Text("收藏")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(sortMode == .favorites ? Color.black : Color.white.opacity(0.5))
+            .font(.system(size: chipFontSize, weight: .semibold))
+            .foregroundStyle(sortMode == .favorites ? Color.paper : Color.ink(0.5))
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background {
-                if sortMode == .favorites { Capsule().fill(.white) }
+                if sortMode == .favorites { Capsule().fill(Color.ink(0.85)) }
             }
             .contentShape(Capsule())
             .onTapGesture {
@@ -1275,6 +1320,10 @@ struct PageCard: View {
     let page: JournalPage
     let onTap: () -> Void
     var onShare: () -> Void = {}
+    @ScaledMetric(relativeTo: .headline) private var cardTitleSize: CGFloat = 15
+    @ScaledMetric(relativeTo: .caption) private var cardQuoteSize: CGFloat = 11
+    @ScaledMetric(relativeTo: .caption2) private var cardSmallSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var cardTinySize: CGFloat = 9
 
     private var cardW: CGFloat { sw - 32 }
 
@@ -1297,7 +1346,7 @@ struct PageCard: View {
             footerBlock
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color.paperElevated.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal, 16)
     }
 
@@ -1329,7 +1378,9 @@ struct PageCard: View {
             .frame(width: cardW, height: 156)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(page.title).font(.system(size: 15, weight: .bold)).foregroundStyle(.white).lineLimit(1)
+                Text(page.title)
+                    .font(.system(size: cardTitleSize, weight: .bold))
+                    .foregroundStyle(.white).lineLimit(1)
                 Text("•").font(.caption2).foregroundStyle(.white.opacity(0.4))
             }.padding(12)
         }
@@ -1339,10 +1390,10 @@ struct PageCard: View {
 
     private var openingQuoteBlock: some View {
         HStack(alignment: .top, spacing: 8) {
-            Rectangle().fill(.white.opacity(0.25)).frame(width: 2)
+            Rectangle().fill(Color.ink(0.25)).frame(width: 2)
             Text(page.openingQuote)
-                .font(.system(size: 11, design: .serif).italic())
-                .foregroundStyle(.white.opacity(0.6)).lineLimit(2)
+                .font(.system(size: cardQuoteSize, design: .serif).italic())
+                .foregroundStyle(Color.ink(0.6)).lineLimit(2)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
@@ -1354,10 +1405,10 @@ struct PageCard: View {
                 HStack(spacing: 6) {
                     ForEach(page.tags, id: \.self) { t in
                         Text("#\(t)")
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.5))
+                            .font(.system(size: cardTinySize, weight: .medium))
+                            .foregroundStyle(Color.ink(0.5))
                             .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(.white.opacity(0.08), in: Capsule())
+                            .background(Color.ink(0.08), in: Capsule())
                     }
                 }
                 .padding(.horizontal, 12)
@@ -1370,7 +1421,7 @@ struct PageCard: View {
     private var footerBlock: some View {
         HStack(spacing: 0) {
             Text(minuteFmt.string(from: page.savedAt))
-                .font(.system(size: 10)).foregroundStyle(.white.opacity(0.2))
+                .font(.system(size: cardSmallSize)).foregroundStyle(Color.ink(0.3))
                 .padding(.leading, 12)
             Spacer()
             Button {
@@ -1379,7 +1430,7 @@ struct PageCard: View {
             } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(Color.ink(0.45))
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
@@ -1391,7 +1442,7 @@ struct PageCard: View {
             } label: {
                 Image(systemName: page.isFavorited ? "star.fill" : "star")
                     .font(.system(size: 15))
-                    .foregroundStyle(page.isFavorited ? Color.yellow : Color.white.opacity(0.35))
+                    .foregroundStyle(page.isFavorited ? Color.yellow : Color.ink(0.35))
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
@@ -1412,24 +1463,22 @@ struct PageCard: View {
         .frame(height: 44)
     }
 
+    // 卡片上不再显示条目的图片缩略图，只留文字；看图片请进详情
     @ViewBuilder
     private func savedEntry(_ entry: ArtworkEntry) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            if !entry.imageNames.isEmpty {
-                FixedImageStrip(names: entry.imageNames, stripHeight: 90, containerWidth: cardW)
-            }
             if !entry.category.isEmpty {
                 Text(entry.category)
-                    .font(.system(size: 10, weight: .light))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .font(.system(size: cardSmallSize, weight: .light))
+                    .foregroundStyle(Color.ink(0.45))
                     .frame(maxWidth: .infinity)
             }
             if !entry.quote.isEmpty {
                 HStack(alignment: .top, spacing: 8) {
-                    Rectangle().fill(.white.opacity(0.25)).frame(width: 2)
+                    Rectangle().fill(Color.ink(0.25)).frame(width: 2)
                     Text(entry.quote)
-                        .font(.system(size: 11, design: .serif).italic())
-                        .foregroundStyle(.white.opacity(0.6)).lineLimit(2)
+                        .font(.system(size: cardQuoteSize, design: .serif).italic())
+                        .foregroundStyle(Color.ink(0.6)).lineLimit(2)
                 }
                 .padding(.horizontal, 12)
             }
@@ -1498,7 +1547,7 @@ struct PageDetailView: View {
             ZStack(alignment: .topLeading) {
                 background(w: w, h: h)
 
-                LinearGradient(stops: maskStops(page?.overlayOpacity ?? 1.0), startPoint: .top, endPoint: .bottom)
+                LinearGradient(stops: page?.maskGradientStops ?? maskStops(1.0), startPoint: .top, endPoint: .bottom)
                     .frame(width: w, height: h)
                     .allowsHitTesting(false)
 
