@@ -1,0 +1,1 @@
+Views.swift:1690:15: error: cannot assign to property: 'hasQuoteBar' is a get-only property
