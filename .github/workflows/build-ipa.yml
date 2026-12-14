@@ -8,8 +8,6 @@ permissions:
   contents: write
 
 env:
-  APP_VERSION: "1.2.0"
-  BUILD_NUMBER: "47"
   APP_NAME: ArtJournal
 
 jobs:
@@ -19,9 +17,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Apply pending source fix (one-time)
-        run: python3 .github/apply_pending_fix.py
-
+      - name: Calculate app version
+        run: |
+          # build-ipa 的第 78 次运行是新版本序列的起点 1.0.0.0。
+          # 每 10 次向前一段进位：1.0.0.9 -> 1.0.1.0。
+          SEQUENCE=$((GITHUB_RUN_NUMBER - 78))
+          if [ "$SEQUENCE" -lt 0 ]; then
+            echo "::error::Unexpected workflow run number: $GITHUB_RUN_NUMBER"
+            exit 1
+          fi
+          MAJOR=$((1 + SEQUENCE / 1000))
+          MINOR=$(((SEQUENCE / 100) % 10))
+          PATCH=$(((SEQUENCE / 10) % 10))
+          BUILD_DIGIT=$((SEQUENCE % 10))
+          APP_VERSION="$MAJOR.$MINOR.$PATCH.$BUILD_DIGIT"
+          BUILD_NUMBER="$GITHUB_RUN_NUMBER"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "Version: $APP_VERSION ($BUILD_NUMBER)"
       - name: Select Xcode
         run: |
           XCODE=$(ls /Applications | grep "^Xcode" | sort -V | tail -1)
@@ -48,9 +61,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             2>&1 | tee build.log
 
-      # 任何一步失败，都把原因写进运行摘要（手机上不登录也能看），
-      # 同时存一份 build-error.txt 在仓库根目录。
-      # 提交信息带 [skip ci]，不会因为这个提交再触发一次构建。
+      # 失败信息写入 Actions Summary，方便手机直接查看；此步骤绝不提交或推送仓库。
       - name: Show build errors
         if: failure()
         run: |
@@ -59,10 +70,9 @@ jobs:
 
           if [ -f build.log ]; then
             grep -E "(error:|ld: |Undefined symbol|clang: error|BUILD FAILED|Command .* failed|The following build commands failed)" build.log \
-              | sed -e "$STRIP" | sort -u | head -60 > build-error.txt
-            # 有些失败（脚本阶段、链接阶段）没有 error: 行，退回日志末尾
+              | sed -e "$STRIP" > build-error.txt
             if [ ! -s build-error.txt ]; then
-              tail -40 build.log | sed -e "$STRIP" > build-error.txt
+              tail -80 build.log | sed -e "$STRIP" > build-error.txt
             fi
           else
             echo "(没有 build.log —— 失败发生在编译之前，例如 Xcode 选择、XcodeGen 或 checkout)" > build-error.txt
@@ -70,24 +80,19 @@ jobs:
 
           {
             echo "### 编译错误（构建 #${{ github.run_number }}，版本 ${APP_VERSION} (${BUILD_NUMBER})）"
+            echo
             echo '```'
-            head -60 build-error.txt
+            cat build-error.txt
             echo '```'
             if [ -f build.log ]; then
-              echo "<details><summary>build.log 末尾 30 行</summary>"
+              echo "<details><summary>build.log 末尾 40 行</summary>"
               echo
               echo '```'
-              tail -30 build.log | sed -e "$STRIP"
+              tail -40 build.log | sed -e "$STRIP"
               echo '```'
               echo "</details>"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add build-error.txt
-          git commit -m "构建 #${{ github.run_number }} 的编译错误 [skip ci]"
-          git push
 
       # 不在这里做 ad-hoc 签名：ipa 是给签名工具重新签的，留成未签名包最省事
       - name: Package IPA
@@ -99,12 +104,12 @@ jobs:
           if [ ! -f "$APP/Info.plist" ]; then
             echo "warning: 产物里没有 Info.plist，用模板补齐"
             cp Info.plist "$APP/Info.plist"
-            plutil -replace CFBundleExecutable -string "$APP_NAME" "$APP/Info.plist"
-            plutil -replace CFBundleIdentifier -string "com.artjournal.app" "$APP/Info.plist"
-            plutil -replace CFBundleName -string "$APP_NAME" "$APP/Info.plist"
-            plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$APP/Info.plist"
-            plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP/Info.plist"
           fi
+          plutil -replace CFBundleExecutable -string "$APP_NAME" "$APP/Info.plist"
+          plutil -replace CFBundleIdentifier -string "com.artjournal.app" "$APP/Info.plist"
+          plutil -replace CFBundleName -string "$APP_NAME" "$APP/Info.plist"
+          plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$APP/Info.plist"
+          plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP/Info.plist"
 
           rm -rf Payload ArtJournal.ipa
           mkdir -p Payload
