@@ -9,7 +9,7 @@ permissions:
 
 env:
   APP_VERSION: "1.2.0"
-  BUILD_NUMBER: "45"
+  BUILD_NUMBER: "46"
   APP_NAME: ArtJournal
 
 jobs:
@@ -33,6 +33,7 @@ jobs:
 
       - name: Build
         run: |
+          set -o pipefail
           xcodebuild \
             -project ArtJournal.xcodeproj \
             -scheme ArtJournal \
@@ -41,7 +42,23 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build.log
+
+      # 构建失败时把编译错误写进运行摘要，手机上不用登录也能看到具体是哪个文件哪一行
+      - name: Show build errors
+        if: failure()
+        run: |
+          {
+            echo "### 编译错误"
+            echo '```'
+            if [ -f build.log ]; then
+              grep -E "error:" build.log | sed -e 's|/Users/runner/work/[^/]*/[^/]*/||g' | sort -u | head -60
+            else
+              echo "(没有拿到 build.log)"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # 不在这里做 ad-hoc 签名：ipa 是给签名工具重新签的，留成未签名包最省事
       - name: Package IPA
