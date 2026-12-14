@@ -83,6 +83,20 @@ func maskStops(_ strength: Double) -> [Gradient.Stop] {
     maskStops(strength: strength, top: 1, bottom: 1, light: false)
 }
 
+/// 强度 + 明暗，顶底默认同倍率（详情页在还取不到页面数据时的兜底）
+func maskStops(_ strength: Double, light: Bool) -> [Gradient.Stop] {
+    maskStops(strength: strength, top: 1, bottom: 1, light: light)
+}
+
+// MARK: - 叠在图片上的文字
+
+extension View {
+    /// 白字压在图片上时加一层柔和投影，照片再亮标题也读得清
+    func on(_ tone: String) -> some View {
+        shadow(color: .black.opacity(tone == "white" ? 0.4 : 0.2), radius: 8, y: 2)
+    }
+}
+
 // MARK: - Adaptive colors（浅色模式下自动反相）
 
 extension Color {
