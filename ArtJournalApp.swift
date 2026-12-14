@@ -82,7 +82,6 @@ struct MainView: View {
                 .windows.first?.safeAreaInsets
             safeBottom = insets?.bottom ?? 34
             safeTop = insets?.top ?? 50
-            store.studioMakeSnapshotIfNeeded()
             if lockEnabled && !unlocked {
                 StudioAuth.authenticate { ok in if ok { unlocked = true } }
             }
