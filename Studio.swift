@@ -369,6 +369,8 @@ struct StudioSettingsView: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.dismiss) private var dismiss
     @AppStorage("studio.lock.enabled") private var lockEnabled = false
+    @AppStorage("studio.appearance") private var appearance = "dark"
+    @AppStorage("studio.navi.background") private var naviShowsBackground = true
     @State private var stats = StudioStats()
     @State private var pdfURL: URL? = nil
     @State private var jsonURL: URL? = nil
@@ -378,6 +380,25 @@ struct StudioSettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("外观") {
+                    Picker("模式", selection: $appearance) {
+                        Text("深色").tag("dark")
+                        Text("浅色").tag("light")
+                        Text("跟随系统").tag("system")
+                    }
+                    .pickerStyle(.segmented)
+                    Text("浅色模式作用于 NAVI、设置、工具栏和卡片；IHOR 里的作品页仍按原配色显示，导出的图片和 PDF 也不变。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("NAVI") {
+                    Toggle("卡片显示背景图", isOn: $naviShowsBackground)
+                    Text("关掉后卡片不再预览背景图，只显示标题、引言和标签，就是加这个开关之前的模样。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("关于") {
                     row("版本号", studioVersionText())
                 }

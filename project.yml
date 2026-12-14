@@ -14,6 +14,7 @@ targets:
       - path: JournalStore.swift
       - path: Views.swift
       - path: Studio.swift
+      - path: PageBackground.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.artjournal.app

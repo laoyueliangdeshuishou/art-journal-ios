@@ -118,6 +118,11 @@ struct JournalPage: Identifiable, Codable {
     var quoteSize: Double = 16
     var quoteAlignment: String = "leading"  // leading / center / trailing
 
+    // 背景图位置与缩放（1 = 铺满；>1 放大后可以上下左右移动）
+    var bgScale: Double = 1.0
+    var bgOffsetX: Double = 0.0      // 相对容器宽度的比例
+    var bgOffsetY: Double = 0.0      // 相对容器高度的比例
+
     // 标签
     var tags: [String] = []
 
@@ -129,6 +134,7 @@ struct JournalPage: Identifiable, Codable {
     enum CodingKeys: String, CodingKey {
         case id, backgroundImageName, title, openingQuote, entries, savedAt, isFavorited
         case overlayOpacity, maskTop, maskBottom, quoteFontKey, quoteSize, quoteAlignment, savedCopyOf, tags
+        case bgScale, bgOffsetX, bgOffsetY
     }
 
     init(from decoder: Decoder) throws {
@@ -148,6 +154,9 @@ struct JournalPage: Identifiable, Codable {
         quoteAlignment = try c.decodeIfPresent(String.self, forKey: .quoteAlignment) ?? "leading"
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         savedCopyOf = try c.decodeIfPresent(UUID.self, forKey: .savedCopyOf)
+        bgScale = try c.decodeIfPresent(Double.self, forKey: .bgScale) ?? 1.0
+        bgOffsetX = try c.decodeIfPresent(Double.self, forKey: .bgOffsetX) ?? 0.0
+        bgOffsetY = try c.decodeIfPresent(Double.self, forKey: .bgOffsetY) ?? 0.0
     }
 
     var allImageNames: [String] {
@@ -174,6 +183,19 @@ extension JournalPage {
     /// 按这一页的设置生成遮罩渐变（顶部、底部分别生效）
     var maskGradientStops: [Gradient.Stop] {
         maskStops(strength: overlayOpacity, top: maskTop, bottom: maskBottom)
+    }
+
+    /// 背景图缩放（限制在 1...4，避免露出边缘）
+    var backgroundScaleValue: CGFloat {
+        CGFloat(max(1.0, min(4.0, bgScale)))
+    }
+
+    /// 背景图偏移（单位是容器宽高的比例，已按当前缩放限制在不会露边的范围）
+    var backgroundOffsetValue: CGSize {
+        let m = max(0.0, (max(1.0, min(4.0, bgScale)) - 1) / 2)
+        let x = max(-m, min(m, bgOffsetX))
+        let y = max(-m, min(m, bgOffsetY))
+        return CGSize(width: x, height: y)
     }
 
     var quoteFont: Font {

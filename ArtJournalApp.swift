@@ -1,6 +1,35 @@
 import SwiftUI
 import UIKit
 
+// MARK: - 让浅色 / 深色真正作用到整个窗口（连系统控件和 sheet 一起）
+
+struct WindowStyleSetter: UIViewRepresentable {
+    let style: UIUserInterfaceStyle
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView(frame: .zero)
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        DispatchQueue.main.async {
+            guard let window = uiView.window ?? keyWindow() else { return }
+            if window.overrideUserInterfaceStyle != style {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+    }
+
+    private func keyWindow() -> UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }
+    }
+}
+
 // MARK: - App
 
 @main
@@ -31,6 +60,15 @@ struct MainView: View {
         case "light": return .light
         case "system": return nil
         default: return .dark
+        }
+    }
+
+    // 同时在窗口层面覆写，保证 SwiftUI 之外的控件也跟着变
+    private var windowStyle: UIUserInterfaceStyle {
+        switch appearance {
+        case "light": return .light
+        case "dark": return .dark
+        default: return .unspecified
         }
     }
 
@@ -75,6 +113,7 @@ struct MainView: View {
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: keyboardUp)
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: store.uiHidden)
         .preferredColorScheme(preferredScheme)
+        .background(WindowStyleSetter(style: windowStyle))
         .sheet(isPresented: $showSettings) {
             StudioSettingsView().environmentObject(store)
         }
