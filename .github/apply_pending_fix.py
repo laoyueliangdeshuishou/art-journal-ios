@@ -43,15 +43,15 @@ elif 'CURRENT_PROJECT_VERSION: "48"' not in ptext:
     raise SystemExit("project.yml: unexpected build number")
 project.write_text(ptext)
 
-workflow = root / ".github/workflows/build-ipa.yml"
-wtext = workflow.read_text()
-wtext = wtext.replace('BUILD_NUMBER: "47"', 'BUILD_NUMBER: "48"')
-marker = '''      - name: Apply pending source fix (one-time)
-        run: python3 .github/apply_pending_fix.py
-
-'''
-wtext = wtext.replace(marker, "")
-workflow.write_text(wtext)
-
+# 把修复提交回仓库（用 GITHUB_TOKEN 推送不会再次触发构建）
+import subprocess
+subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
+subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
+subprocess.run(["git", "add", "Views.swift", "project.yml", ".github/apply_pending_fix.py"], check=True)
+subprocess.run(["git", "commit", "-m", "修复单张图片显示区域比例 [skip ci]"], check=True)
+subprocess.run(["git", "push"], check=True)
 Path(__file__).unlink()
-print("Applied one-time source fix")
+subprocess.run(["git", "add", "-A"], check=True)
+subprocess.run(["git", "commit", "-m", "清理一次性修复脚本 [skip ci]"], check=True)
+subprocess.run(["git", "push"], check=True)
+print("Applied and committed one-time source fix")
