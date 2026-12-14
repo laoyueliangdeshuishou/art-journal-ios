@@ -22,11 +22,21 @@ struct MainView: View {
     @State private var showSettings = false
     @State private var unlocked = false
     @AppStorage("studio.lock.enabled") private var lockEnabled = false
+    @AppStorage("studio.appearance") private var appearance = "dark"
     @Namespace private var pill
+
+    // 深色 / 浅色 / 跟随系统
+    private var preferredScheme: ColorScheme? {
+        switch appearance {
+        case "light": return .light
+        case "system": return nil
+        default: return .dark
+        }
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            ambientColor.ignoresSafeArea()
+            baseBackground.ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.4), value: store.currentPage.backgroundImageName)
 
             ZStack {
@@ -64,7 +74,7 @@ struct MainView: View {
         }
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: keyboardUp)
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: store.uiHidden)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(preferredScheme)
         .sheet(isPresented: $showSettings) {
             StudioSettingsView().environmentObject(store)
         }
@@ -88,6 +98,11 @@ struct MainView: View {
         }
     }
 
+    /// 浅色模式下用浅底，深色保持原来的暗色环境光
+    private var baseBackground: Color {
+        appearance == "light" ? Color.paper : ambientColor
+    }
+
     // 读取/写入存档出错时的可见提示，点一下关闭
     @ViewBuilder
     private var storageBanner: some View {
@@ -98,19 +113,19 @@ struct MainView: View {
                     .foregroundStyle(.yellow)
                 Text(msg)
                     .font(.caption)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.ink(0.9))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(Color.ink(0.5))
                     .padding(.top, 2)
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
+                    .strokeBorder(Color.ink(0.12), lineWidth: 0.5)
             )
             .padding(.horizontal, 16)
             .padding(.top, safeTop + 6)
@@ -138,7 +153,7 @@ struct MainView: View {
             } label: {
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(Color.ink(0.75))
                     .frame(width: 38, height: 38)
                     .background(.ultraThinMaterial, in: Circle())
             }
@@ -164,12 +179,12 @@ struct MainView: View {
         Text(label)
             .font(.system(size: 11, weight: .bold, design: .rounded))
             .tracking(2)
-            .foregroundStyle(tab == idx ? Color.white : Color.white.opacity(0.45))
+            .foregroundStyle(tab == idx ? Color.ink(0.95) : Color.ink(0.45))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
                 if tab == idx {
                     Capsule()
-                        .fill(Color.white.opacity(0.22))
+                        .fill(Color.ink(0.18))
                         .matchedGeometryEffect(id: "tabPill", in: pill)
                 }
             }
