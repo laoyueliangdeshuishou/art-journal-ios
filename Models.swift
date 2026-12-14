@@ -272,7 +272,18 @@ extension JournalPage {
         }
     }
 
-    var hasQuoteBar: Bool { quoteAlignment != "center" }
+    /// 竖线开关：关掉等于把引言居中（居中时本来就不画竖线）。
+    /// 界面用 $page.hasQuoteBar 直接绑定，所以这里必须可写。
+    var hasQuoteBar: Bool {
+        get { quoteAlignment != "center" }
+        set {
+            if !newValue {
+                quoteAlignment = "center"
+            } else if quoteAlignment == "center" {
+                quoteAlignment = "leading"
+            }
+        }
+    }
 
     var quoteBarAlignment: Alignment { quoteAlignment == "trailing" ? .trailing : .leading }
 }
