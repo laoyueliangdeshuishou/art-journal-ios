@@ -98,13 +98,15 @@ struct AdaptiveImageTile: View {
     }
 }
 
-// MARK: - FixedImageStrip（不限张数，每行最多 3 张；点开可全屏、可缩放、可左右翻）
+// MARK: - FixedImageStrip（不限张数，每行最多 3 张；点开可全屏、可缩放、可左右翻；编辑态长按大图可裁剪或删除）
 
 struct FixedImageStrip: View {
     @EnvironmentObject var store: JournalStore
     let names: [String]
     let stripHeight: CGFloat
     let containerWidth: CGFloat
+    var onCrop: ((String) -> Void)? = nil
+    var onDelete: ((String) -> Void)? = nil
     @State private var fullscreen: FullscreenImage? = nil
 
     private func tileW(total: Int) -> CGFloat {
@@ -126,18 +128,48 @@ struct FixedImageStrip: View {
         return out
     }
 
+    private func tile(_ name: String, width: CGFloat) -> some View {
+        let base = AdaptiveImageTile(imageName: name, height: stripHeight, width: width)
+            .onTapGesture {
+                Haptics.tap()
+                let globalIndex = names.firstIndex(of: name) ?? 0
+                fullscreen = FullscreenImage(names: names, index: globalIndex)
+            }
+        return Group {
+            if onCrop != nil || onDelete != nil {
+                base.contextMenu { tileMenu(name) }
+            } else {
+                base
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tileMenu(_ name: String) -> some View {
+        if let onCrop {
+            Button {
+                Haptics.tap()
+                onCrop(name)
+            } label: {
+                Label("选择显示区域", systemImage: "crop")
+            }
+        }
+        if let onDelete {
+            Button(role: .destructive) {
+                onDelete(name)
+            } label: {
+                Label("删除这张图", systemImage: "trash")
+            }
+        }
+    }
+
     var body: some View {
         if !names.isEmpty {
             VStack(spacing: 2) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 2) {
-                        ForEach(Array(row.enumerated()), id: \.offset) { idxInRow, name in
-                            AdaptiveImageTile(imageName: name, height: stripHeight, width: tileW(total: row.count))
-                                .onTapGesture {
-                                    Haptics.tap()
-                                    let globalIndex = names.firstIndex(of: name) ?? (idxInRow)
-                                    fullscreen = FullscreenImage(names: names, index: globalIndex)
-                                }
+                        ForEach(Array(row.enumerated()), id: \.offset) { _, name in
+                            tile(name, width: tileW(total: row.count))
                         }
                         Spacer(minLength: 0)
                     }
@@ -1055,6 +1087,12 @@ struct EntryBlock: View {
 
     private var idx: Int? { page.entries.firstIndex { $0.id == entryID } }
 
+    /// 裁剪面板永远从原图开始，之前裁过的可以重新框
+    private var cropSourceName: String {
+        guard let n = cropName else { return "" }
+        return store.rootImageName(of: n)
+    }
+
     private func field(_ kp: WritableKeyPath<ArtworkEntry, String>) -> Binding<String> {
         Binding(
             get: { page.entries.first(where: { $0.id == entryID })?[keyPath: kp] ?? "" },
@@ -1110,7 +1148,7 @@ struct EntryBlock: View {
         Haptics.tap()
     }
 
-    /// 裁剪后写成新图，替换原来的那张
+    /// 裁剪后写成新图，替换原来的那张（原图仍保留，可再次回到原图重裁）
     private func applyCrop(_ img: UIImage, of name: String?) {
         defer { cropName = nil }
         guard let name,
@@ -1118,6 +1156,7 @@ struct EntryBlock: View {
               let newName = store.saveImageData(data),
               let i = page.entries.firstIndex(where: { $0.id == entryID }),
               let k = page.entries[i].imageNames.firstIndex(of: name) else { return }
+        store.registerCrop(newName, from: name)
         page.entries[i].imageNames[k] = newName
         Haptics.success()
     }
@@ -1218,7 +1257,14 @@ struct EntryBlock: View {
     private func entryContent(i: Int) -> some View {
         let e = page.entries[i]
         VStack(alignment: .leading, spacing: 10) {
-            FixedImageStrip(names: e.imageNames, stripHeight: 160, containerWidth: width)
+            // 编辑时长按大图：选择显示区域 / 删除这张图
+            FixedImageStrip(
+                names: e.imageNames,
+                stripHeight: 160,
+                containerWidth: width,
+                onCrop: editing ? { name in cropName = name } : nil,
+                onDelete: editing ? { name in removeImage(name) } : nil
+            )
 
             if editing {
                 editImageBar
@@ -1280,7 +1326,7 @@ struct EntryBlock: View {
             get: { cropName != nil },
             set: { if !$0 { cropName = nil } }
         )) {
-            ImageCropSheet(imageName: cropName ?? "") { img in
+            ImageCropSheet(imageName: cropSourceName) { img in
                 applyCrop(img, of: cropName)
             }
             .environmentObject(store)
