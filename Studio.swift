@@ -69,7 +69,6 @@ enum StudioAuth {
 // MARK: - Store 扩展：统计 / 导出 / 标签
 
 extension JournalStore {
-    private var studioDataURL: URL { folder.appendingPathComponent("journal-data.json") }
     private var studioSnapshotDir: URL { folder.appendingPathComponent("snapshots", isDirectory: true) }
 
     /// 快照功能已移除：顺手清掉旧版本留下的快照文件
@@ -115,12 +114,6 @@ extension JournalStore {
         return st
     }
 
-    // 清理没被任何页面引用的图片
-    func studioPurgeUnusedImages() -> Int {
-        cleanupOrphans()
-        return 0
-    }
-
     // 标签
     func studioRenameTag(_ old: String, to new: String) {
         let n = new.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -146,8 +139,17 @@ extension JournalStore {
 
     // 导出
     func studioExportJSON() -> URL? {
-        guard let d = try? Data(contentsOf: studioDataURL) else { return nil }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ArtJournal-\(studioStamp()).json")
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let candidates = files
+            .filter { $0.pathExtension.lowercased() == "json" }
+            .sorted { a, b in
+                let sa = (try? a.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let sb = (try? b.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                return sa > sb
+            }
+        guard let src = candidates.first, let d = try? Data(contentsOf: src) else { return nil }
+        let url = fm.temporaryDirectory.appendingPathComponent("ArtJournal-\(studioStamp()).json")
         do {
             try d.write(to: url, options: .atomic)
             return url
@@ -171,7 +173,7 @@ extension JournalStore {
         return studioWritePDF(pages: [page], name: "\(base)-\(studioStamp()).pdf")
     }
 
-    /// 把若干页画进一个 PDF：背景图、标签、条目图片都按原样画进去，超长自动翻页。
+    /// 把若干页画进一个 PDF：背景图、标签、条目图片都按原样画进去，跨页时自动翻页。
     private func studioWritePDF(pages: [JournalPage], name: String) -> URL? {
         guard !pages.isEmpty else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: 595, height: 842)
