@@ -45,20 +45,30 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             2>&1 | tee build.log
 
-      # 构建失败时把编译错误写进运行摘要，手机上不用登录也能看到具体是哪个文件哪一行
+      # 构建失败时把编译错误同时写进运行摘要和仓库里的 build-error.txt，
+      # 这样在手机上不登录也能看到具体是哪个文件哪一行。
+      # 提交信息带 [skip ci]，不会因为这个提交再触发一次构建。
       - name: Show build errors
         if: failure()
         run: |
+          set +e
+          if [ -f build.log ]; then
+            grep -E "error:" build.log | sed -e 's|/Users/runner/work/[^/]*/[^/]*/||g' | sort -u | head -80 > build-error.txt
+          else
+            echo "(没有拿到 build.log)" > build-error.txt
+          fi
           {
             echo "### 编译错误"
             echo '```'
-            if [ -f build.log ]; then
-              grep -E "error:" build.log | sed -e 's|/Users/runner/work/[^/]*/[^/]*/||g' | sort -u | head -60
-            else
-              echo "(没有拿到 build.log)"
-            fi
+            head -60 build-error.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add build-error.txt
+          git commit -m "构建 #${{ github.run_number }} 的编译错误 [skip ci]"
+          git push
 
       # 不在这里做 ad-hoc 签名：ipa 是给签名工具重新签的，留成未签名包最省事
       - name: Package IPA
