@@ -12,7 +12,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
       - uses: actions/checkout@v4
@@ -122,17 +122,18 @@ jobs:
         run: |
           APP="build/Build/Products/Release-iphoneos/${APP_NAME}.app"
           test -d "$APP" || { echo "::error::找不到构建产物 $APP"; exit 1; }
+
+          # 万一构建产物里缺 Info.plist，先用仓库模板补齐，再检查图标配置。
+          if [ ! -f "$APP/Info.plist" ]; then
+            echo "warning: 产物里没有 Info.plist，用模板补齐"
+            cp Info.plist "$APP/Info.plist"
+          fi
+
           test -s "$APP/Assets.car" || { echo "::error::Assets.car 缺失，资源目录未编译"; exit 1; }
           /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon" "$APP/Info.plist" >/dev/null || {
             echo "::error::AppIcon 未写入应用 Info.plist"
             exit 1
           }
-
-          # 万一构建产物里缺 Info.plist，用仓库模板补齐，否则签名工具识别不了主包
-          if [ ! -f "$APP/Info.plist" ]; then
-            echo "warning: 产物里没有 Info.plist，用模板补齐"
-            cp Info.plist "$APP/Info.plist"
-          fi
           plutil -replace CFBundleExecutable -string "$APP_NAME" "$APP/Info.plist"
           plutil -replace CFBundleIdentifier -string "com.artjournal.app" "$APP/Info.plist"
           plutil -replace CFBundleName -string "$APP_NAME" "$APP/Info.plist"
