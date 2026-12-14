@@ -9,7 +9,7 @@ permissions:
 
 env:
   APP_VERSION: "1.2.0"
-  BUILD_NUMBER: "44"
+  BUILD_NUMBER: "45"
   APP_NAME: ArtJournal
 
 jobs:
