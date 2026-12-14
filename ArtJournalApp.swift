@@ -30,6 +30,71 @@ struct WindowStyleSetter: UIViewRepresentable {
     }
 }
 
+// MARK: - 撤销手势：摇一摇 / 双指轻点
+
+final class UndoGestureController: UIViewController, UIGestureRecognizerDelegate {
+    var onUndo: (() -> Void)?
+    private var tapInstalled = false
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func loadView() {
+        let v = UIView(frame: .zero)
+        v.backgroundColor = .clear
+        v.isUserInteractionEnabled = false
+        view = v
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        becomeFirstResponder()
+        installTwoFingerTap()
+    }
+
+    private func installTwoFingerTap() {
+        guard !tapInstalled, let window = view.window else { return }
+        tapInstalled = true
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        tap.numberOfTouchesRequired = 2
+        tap.numberOfTapsRequired = 1
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        window.addGestureRecognizer(tap)
+    }
+
+    @objc private func handleTap(_ g: UITapGestureRecognizer) {
+        Haptics.select()
+        onUndo?()
+    }
+
+    override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
+        if motion == .motionShake {
+            Haptics.select()
+            onUndo?()
+        } else {
+            super.motionEnded(motion, with: event)
+        }
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
+
+struct UndoGestureBridge: UIViewControllerRepresentable {
+    let onUndo: () -> Void
+
+    func makeUIViewController(context: Context) -> UndoGestureController {
+        let vc = UndoGestureController()
+        vc.onUndo = onUndo
+        return vc
+    }
+
+    func updateUIViewController(_ vc: UndoGestureController, context: Context) {
+        vc.onUndo = onUndo
+    }
+}
+
 // MARK: - App
 
 @main
@@ -116,6 +181,12 @@ struct MainView: View {
                     .transition(.opacity)
             }
         }
+        .background(
+            UndoGestureBridge {
+                if store.undo != nil { store.performUndo() }
+            }
+            .frame(width: 0, height: 0)
+        )
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: keyboardUp)
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: store.uiHidden)
         .preferredColorScheme(preferredScheme)
