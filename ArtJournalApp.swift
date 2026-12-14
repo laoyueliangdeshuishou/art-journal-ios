@@ -1,8 +1,7 @@
 import SwiftUI
 import UIKit
-import LocalAuthentication
 
-// MARK: - 让浅色 / 深色真正作用到整个窗口
+// MARK: - 让浅色 / 深色真正作用到整个窗口（连系统控件和 sheet 一起）
 
 struct WindowStyleSetter: UIViewRepresentable {
     let style: UIUserInterfaceStyle
@@ -10,19 +9,20 @@ struct WindowStyleSetter: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let v = UIView(frame: .zero)
         v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
         return v
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
         DispatchQueue.main.async {
-            guard let window = uiView.window ?? Self.keyWindow() else { return }
+            guard let window = uiView.window ?? keyWindow() else { return }
             if window.overrideUserInterfaceStyle != style {
                 window.overrideUserInterfaceStyle = style
             }
         }
     }
 
-    static func keyWindow() -> UIWindow? {
+    private func keyWindow() -> UIWindow? {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
@@ -30,54 +30,13 @@ struct WindowStyleSetter: UIViewRepresentable {
     }
 }
 
+// MARK: - App
+
 @main
 struct ArtJournalApp: App {
     @StateObject private var store = JournalStore()
-
     var body: some Scene {
-        WindowGroup {
-            RootView()
-                .environmentObject(store)
-                .tint(.white)
-                .preferredColorScheme(.dark)
-        }
-    }
-}
-
-struct RootView: View {
-    @EnvironmentObject var store: JournalStore
-    @AppStorage("studio.faceid") private var useFaceID = false
-    @State private var unlocked = false
-
-    var body: some View {
-        ZStack {
-            if useFaceID && !unlocked {
-                StudioLockView()
-                    .environmentObject(store)
-            } else {
-                MainView()
-                    .environmentObject(store)
-            }
-            if let notice = store.loadNotice {
-                VStack {
-                    Spacer()
-                    Text(notice)
-                        .font(.footnote)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(.bottom, 96)
-                        .onTapGesture { store.loadNotice = nil }
-                }
-            }
-        }
-        .onAppear {
-            if !useFaceID {
-                unlocked = true
-            } else {
-                store.lockIfNeeded()
-            }
-        }
+        WindowGroup { MainView().environmentObject(store) }
     }
 }
 
@@ -85,129 +44,199 @@ struct RootView: View {
 
 struct MainView: View {
     @EnvironmentObject var store: JournalStore
-    @AppStorage("studio.appearance") private var appearance = "dark"
-
-    @State private var tab: MainTab = .navi
+    @State private var tab = 0
+    @State private var keyboardUp = false
+    @State private var safeBottom: CGFloat = 34
+    @State private var safeTop: CGFloat = 50
     @State private var showSettings = false
+    @State private var unlocked = false
+    @AppStorage("studio.lock.enabled") private var lockEnabled = false
+    @AppStorage("studio.appearance") private var appearance = "dark"
+    @Namespace private var pill
 
-    var body: some View {
-        ZStack {
-            Group {
-                switch tab {
-                case .navi:
-                    NaviView()
-                case .ihor:
-                    IhorView()
-                case .history:
-                    HistoryView()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            VStack {
-                Spacer()
-                MainTabBar(selection: $tab)
-                    .padding(.bottom, 8)
-            }
+    // 深色 / 浅色 / 跟随系统
+    private var preferredScheme: ColorScheme? {
+        switch appearance {
+        case "light": return .light
+        case "system": return nil
+        default: return .dark
         }
-        .background(Color.paper.ignoresSafeArea())
-        .overlay(alignment: .topTrailing) {
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.ink(0.75))
-                    .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .padding(.trailing, 16)
-            .padding(.top, 4)
-            .accessibilityLabel("设置")
-        }
-        .sheet(isPresented: $showSettings) {
-            StudioSettingsView()
-                .environmentObject(store)
-        }
-        .background(WindowStyleSetter(style: windowStyle))
     }
 
+    // 同时在窗口层面覆写，保证 SwiftUI 之外的控件也跟着变
     private var windowStyle: UIUserInterfaceStyle {
         switch appearance {
-        case "light":
-            return .light
-        case "dark":
-            return .dark
-        default:
-            return .unspecified
+        case "light": return .light
+        case "dark": return .dark
+        default: return .unspecified
         }
     }
-}
-
-enum MainTab: String, CaseIterable, Identifiable {
-    case navi, ihor, history
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .navi: return "NAVI"
-        case .ihor: return "IHOR"
-        case .history: return "HISTORY"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .navi: return "square.grid.2x2"
-        case .ihor: return "book"
-        case .history: return "clock.arrow.circlepath"
-        }
-    }
-}
-
-struct MainTabBar: View {
-    @Binding var selection: MainTab
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(MainTab.allCases) { t in
-                let isSel = t == selection
-                Button {
-                    if !isSel {
-                        Haptics.select()
-                    }
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        selection = t
-                    }
-                } label: {
-                    VStack(spacing: 6) {
-                        Image(systemName: t.icon)
-                            .font(.system(size: 16, weight: isSel ? .semibold : .regular))
-                        Text(t.title)
-                            .font(.scaled(9, weight: isSel ? .semibold : .regular, design: .default))
-                            .tracking(1.2)
-                    }
-                    .foregroundStyle(isSel ? Color.ink(0.92) : Color.ink(0.32))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(t.title)
+        ZStack(alignment: .bottom) {
+            baseBackground.ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.4), value: store.currentPage.backgroundImageName)
+
+            ZStack {
+                IHORView()
+                    .opacity(tab == 0 ? 1 : 0)
+                    .allowsHitTesting(tab == 0)
+                NAVIView()
+                    .opacity(tab == 1 ? 1 : 0)
+                    .allowsHitTesting(tab == 1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+            .animation(.easeInOut(duration: 0.3), value: tab)
+
+            if !keyboardUp && !store.uiHidden {
+                tabBar
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+            }
+
+            if !keyboardUp && !store.uiHidden {
+                settingsButton
+                    .transition(.opacity)
+            }
+
+            UndoBanner(bottom: max(safeBottom, 20) + 70)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+        .overlay(alignment: .top) { storageBanner }
+        .overlay {
+            if lockEnabled && !unlocked {
+                StudioLockView(unlocked: $unlocked)
+                    .transition(.opacity)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(Color.ink(0.07), lineWidth: 0.6)
-                )
-        )
-        .padding(.horizontal, 16)
+        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: keyboardUp)
+        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: store.uiHidden)
+        .preferredColorScheme(preferredScheme)
+        .background(WindowStyleSetter(style: windowStyle))
+        .sheet(isPresented: $showSettings) {
+            StudioSettingsView().environmentObject(store)
+        }
+        .onChange(of: tab) { _, t in
+            if t == 1 { store.uiHidden = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardUp = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardUp = false
+        }
+        .onAppear {
+            let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
+                .windows.first?.safeAreaInsets
+            safeBottom = insets?.bottom ?? 34
+            safeTop = insets?.top ?? 50
+            if lockEnabled && !unlocked {
+                StudioAuth.authenticate { ok in if ok { unlocked = true } }
+            }
+        }
+    }
+
+    /// 浅色模式下用浅底，深色保持原来的暗色环境光
+    private var baseBackground: Color {
+        appearance == "light" ? Color.paper : ambientColor
+    }
+
+    // 读取/写入存档出错时的可见提示，点一下关闭
+    @ViewBuilder
+    private var storageBanner: some View {
+        if let msg = store.loadNotice ?? store.storageError {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.yellow)
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(Color.ink(0.9))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color.ink(0.5))
+                    .padding(.top, 2)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.ink(0.12), lineWidth: 0.5)
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, safeTop + 6)
+            .onTapGesture {
+                store.loadNotice = nil
+                store.storageError = nil
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    private var ambientColor: Color {
+        guard let img = store.uiImage(named: store.currentPage.backgroundImageName) else {
+            return Color(red: 0.07, green: 0.07, blue: 0.08)
+        }
+        return .ambient(from: img)
+    }
+
+    private var settingsButton: some View {
+        HStack {
+            Spacer()
+            Button {
+                Haptics.tap()
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.ink(0.75))
+                    .frame(width: 38, height: 38)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("设置")
+            .padding(.trailing, 16)
+        }
+        .padding(.bottom, max(safeBottom, 20) + 64)
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 0) {
+            tabBtn("IHOR", 0)
+            tabBtn("NAVI", 1)
+        }
+        .padding(4)
+        .frame(width: 200, height: 48)
+        .glassCapsule()
+        .padding(.bottom, max(safeBottom, 20) + 2)
+    }
+
+    private func tabBtn(_ label: String, _ idx: Int) -> some View {
+        Text(label)
+            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .tracking(2)
+            .foregroundStyle(tab == idx ? Color.ink(0.95) : Color.ink(0.45))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                if tab == idx {
+                    Capsule()
+                        .fill(Color.ink(0.18))
+                        .matchedGeometryEffect(id: "tabPill", in: pill)
+                }
+            }
+            .contentShape(Capsule())
+            .onTapGesture {
+                guard tab != idx else { return }
+                Haptics.tap()
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) { tab = idx }
+            }
+            .accessibilityElement()
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(tab == idx ? "已选中" : "")
+            .accessibilityHint(tab == idx ? "" : "轻点切换标签")
     }
 }
