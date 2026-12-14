@@ -35,16 +35,61 @@ enum Haptics {
     }
 }
 
-// MARK: - Mask helper (weaker bottom gradient, adjustable strength)
+// MARK: - Mask helper（强度 + 顶部 / 底部可分别调节）
 
-func maskStops(_ strength: Double) -> [Gradient.Stop] {
+func maskStops(strength: Double, top: Double, bottom: Double) -> [Gradient.Stop] {
     let k = max(0.0, min(1.4, strength))
+    let t = max(0.0, min(2.0, top))
+    let b = max(0.0, min(2.0, bottom))
     return [
-        .init(color: .black.opacity(0.04 * k), location: 0),
-        .init(color: .black.opacity(0.22 * k), location: 0.35),
-        .init(color: .black.opacity(0.55 * k), location: 0.62),
-        .init(color: .black.opacity(0.78 * k), location: 1.0)
+        .init(color: .black.opacity(0.04 * k * t), location: 0),
+        .init(color: .black.opacity(0.22 * k * t), location: 0.35),
+        .init(color: .black.opacity(0.55 * k * b), location: 0.62),
+        .init(color: .black.opacity(0.78 * k * b), location: 1.0)
     ]
+}
+
+/// 只有整体强度时的旧入口（PDF、分享图等仍然用这一个）
+func maskStops(_ strength: Double) -> [Gradient.Stop] {
+    maskStops(strength: strength, top: 1, bottom: 1)
+}
+
+// MARK: - Adaptive colors（浅色模式下自动反相）
+
+extension Color {
+    /// 正文颜色：深色模式是白色，浅色模式是黑色，alpha 由调用方给。
+    static func ink(_ alpha: Double) -> Color {
+        Color(UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(alpha)
+                : UIColor.black.withAlphaComponent(alpha)
+        })
+    }
+
+    /// 页面底色
+    static var paper: Color {
+        Color(UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(white: 0.08, alpha: 1)
+                : UIColor(white: 0.97, alpha: 1)
+        })
+    }
+
+    /// 卡片 / 分组底色
+    static var paperElevated: Color {
+        Color(UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(white: 0.14, alpha: 1)
+                : UIColor(white: 0.91, alpha: 1)
+        })
+    }
+}
+
+extension Font {
+    /// 跟随系统字号的固定尺寸字体（用 UIFontMetrics 换算，调大字号时会一起变大）
+    static func scaled(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+        .system(size: UIFontMetrics(forTextStyle: .body).scaledValue(for: size), weight: weight, design: design)
+    }
 }
 
 // MARK: - Models
@@ -67,6 +112,8 @@ struct JournalPage: Identifiable, Codable {
 
     // 排版与遮罩设置（旧数据缺失时用默认值）
     var overlayOpacity: Double = 1.0
+    var maskTop: Double = 1.0        // 顶部遮罩倍率
+    var maskBottom: Double = 1.0     // 底部遮罩倍率
     var quoteFontKey: String = "serif"      // serif / sans / rounded / mono
     var quoteSize: Double = 16
     var quoteAlignment: String = "leading"  // leading / center / trailing
@@ -81,7 +128,7 @@ struct JournalPage: Identifiable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, backgroundImageName, title, openingQuote, entries, savedAt, isFavorited
-        case overlayOpacity, quoteFontKey, quoteSize, quoteAlignment, savedCopyOf, tags
+        case overlayOpacity, maskTop, maskBottom, quoteFontKey, quoteSize, quoteAlignment, savedCopyOf, tags
     }
 
     init(from decoder: Decoder) throws {
@@ -94,6 +141,8 @@ struct JournalPage: Identifiable, Codable {
         savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
         isFavorited = try c.decodeIfPresent(Bool.self, forKey: .isFavorited) ?? false
         overlayOpacity = try c.decodeIfPresent(Double.self, forKey: .overlayOpacity) ?? 1.0
+        maskTop = try c.decodeIfPresent(Double.self, forKey: .maskTop) ?? 1.0
+        maskBottom = try c.decodeIfPresent(Double.self, forKey: .maskBottom) ?? 1.0
         quoteFontKey = try c.decodeIfPresent(String.self, forKey: .quoteFontKey) ?? "serif"
         quoteSize = try c.decodeIfPresent(Double.self, forKey: .quoteSize) ?? 16
         quoteAlignment = try c.decodeIfPresent(String.self, forKey: .quoteAlignment) ?? "leading"
@@ -122,6 +171,11 @@ struct JournalPage: Identifiable, Codable {
 // MARK: - Quote style helpers
 
 extension JournalPage {
+    /// 按这一页的设置生成遮罩渐变（顶部、底部分别生效）
+    var maskGradientStops: [Gradient.Stop] {
+        maskStops(strength: overlayOpacity, top: maskTop, bottom: maskBottom)
+    }
+
     var quoteFont: Font {
         let s = CGFloat(quoteSize)
         switch quoteFontKey {
