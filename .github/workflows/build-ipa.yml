@@ -9,7 +9,7 @@ permissions:
 
 env:
   APP_VERSION: "1.2.0"
-  BUILD_NUMBER: "46"
+  BUILD_NUMBER: "47"
   APP_NAME: ArtJournal
 
 jobs:
@@ -45,23 +45,39 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             2>&1 | tee build.log
 
-      # 构建失败时把编译错误同时写进运行摘要和仓库里的 build-error.txt，
-      # 这样在手机上不登录也能看到具体是哪个文件哪一行。
+      # 任何一步失败，都把原因写进运行摘要（手机上不登录也能看），
+      # 同时存一份 build-error.txt 在仓库根目录。
       # 提交信息带 [skip ci]，不会因为这个提交再触发一次构建。
       - name: Show build errors
         if: failure()
         run: |
           set +e
+          STRIP='s|/Users/runner/work/[^/]*/[^/]*/||g'
+
           if [ -f build.log ]; then
-            grep -E "error:" build.log | sed -e 's|/Users/runner/work/[^/]*/[^/]*/||g' | sort -u | head -80 > build-error.txt
+            grep -E "(error:|ld: |Undefined symbol|clang: error|BUILD FAILED|Command .* failed|The following build commands failed)" build.log \
+              | sed -e "$STRIP" | sort -u | head -60 > build-error.txt
+            # 有些失败（脚本阶段、链接阶段）没有 error: 行，退回日志末尾
+            if [ ! -s build-error.txt ]; then
+              tail -40 build.log | sed -e "$STRIP" > build-error.txt
+            fi
           else
-            echo "(没有拿到 build.log)" > build-error.txt
+            echo "(没有 build.log —— 失败发生在编译之前，例如 Xcode 选择、XcodeGen 或 checkout)" > build-error.txt
           fi
+
           {
-            echo "### 编译错误"
+            echo "### 编译错误（构建 #${{ github.run_number }}，版本 ${APP_VERSION} (${BUILD_NUMBER})）"
             echo '```'
             head -60 build-error.txt
             echo '```'
+            if [ -f build.log ]; then
+              echo "<details><summary>build.log 末尾 30 行</summary>"
+              echo
+              echo '```'
+              tail -30 build.log | sed -e "$STRIP"
+              echo '```'
+              echo "</details>"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
           git config user.name "github-actions[bot]"
