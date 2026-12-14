@@ -15,11 +15,14 @@ targets:
       - path: Views.swift
       - path: Studio.swift
       - path: PageBackground.swift
+      - path: ImageCrop.swift
+      - path: TagsBrowser.swift
+      - path: LongImage.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.artjournal.app
         MARKETING_VERSION: "1.2.0"
-        CURRENT_PROJECT_VERSION: "45"
+        CURRENT_PROJECT_VERSION: "46"
         INFOPLIST_FILE: Info.plist
         SWIFT_VERSION: "5.9"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
