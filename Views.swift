@@ -447,9 +447,12 @@ struct ExportView: View {
                 VStack(spacing: 0) {
                     ZStack {
                         if let img = store.uiImage(named: page.backgroundImageName) {
-                            Image(uiImage: img).resizable().scaledToFill()
-                                .frame(width: sw, height: sh)
-                                .clipped()
+                            PageBackgroundImage(
+                                image: img,
+                                scale: page.backgroundScaleValue,
+                                offset: page.backgroundOffsetValue
+                            )
+                            .frame(width: sw, height: sh)
                         } else {
                             Color(white: 0.08).frame(width: sw, height: sh)
                         }
@@ -486,7 +489,11 @@ struct IHORPage: View {
         ZStack {
             Group {
                 if let img = store.uiImage(named: binding.wrappedValue.backgroundImageName) {
-                    Image(uiImage: img).resizable().scaledToFill()
+                    PageBackgroundImage(
+                        image: img,
+                        scale: binding.wrappedValue.backgroundScaleValue,
+                        offset: binding.wrappedValue.backgroundOffsetValue
+                    )
                 } else {
                     Color(white: 0.08)
                 }
@@ -533,6 +540,7 @@ struct IHORView: View {
     @State private var confirmDelete = false
     @State private var showStyle = false
     @State private var showHiddenHint = false
+    @State private var showBgAdjust = false
 
     private var curID: UUID { pos ?? store.currentID ?? store.drafts[0].id }
 
@@ -638,32 +646,61 @@ struct IHORView: View {
         }
         .overlay(alignment: .topLeading) {
             if editing && !store.uiHidden {
-                PhotosPicker(selection: $bgPick, matching: .images) {
-                    Label("换背景", systemImage: "photo.badge.plus")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .foregroundStyle(.white)
-                }
-                .accessibilityLabel("更换背景图片")
-                .padding(.leading, 16).padding(.top, safeTop + 8)
-                .transition(.opacity)
-                .onChange(of: bgPick) { _, item in
-                    Task {
-                        let target = curID
-                        guard let item,
-                              let data = try? await item.loadTransferable(type: Data.self),
-                              let name = store.saveImageData(data),
-                              let i = store.drafts.firstIndex(where: { $0.id == target }) else { return }
-                        store.drafts[i].backgroundImageName = name
-                        bgPick = nil
+                VStack(alignment: .leading, spacing: 8) {
+                    PhotosPicker(selection: $bgPick, matching: .images) {
+                        Label("换背景", systemImage: "photo.badge.plus")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .accessibilityLabel("更换背景图片")
+                    .onChange(of: bgPick) { _, item in
+                        Task {
+                            let target = curID
+                            guard let item,
+                                  let data = try? await item.loadTransferable(type: Data.self),
+                                  let name = store.saveImageData(data),
+                                  let i = store.drafts.firstIndex(where: { $0.id == target }) else { return }
+                            store.drafts[i].backgroundImageName = name
+                            store.drafts[i].bgScale = 1
+                            store.drafts[i].bgOffsetX = 0
+                            store.drafts[i].bgOffsetY = 0
+                            bgPick = nil
+                            // 导入后直接打开定位面板，方便马上调位置
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                showBgAdjust = true
+                            }
+                        }
+                    }
+
+                    if currentPageBinding.wrappedValue.backgroundImageName != nil {
+                        Button {
+                            Haptics.tap()
+                            dismissKeyboard()
+                            showBgAdjust = true
+                        } label: {
+                            Label("调位置", systemImage: "crop")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("调整背景图位置")
                     }
                 }
+                .padding(.leading, 16).padding(.top, safeTop + 8)
+                .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.25), value: store.uiHidden)
         .sheet(isPresented: $showStyle) {
             StyleSheet(page: currentPageBinding)
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showBgAdjust) {
+            BackgroundAdjustSheet(page: currentPageBinding)
                 .environmentObject(store)
         }
         .confirmationDialog("删除整个页面？", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -807,12 +844,13 @@ struct IHORView: View {
     }
 }
 
-// MARK: - StyleSheet（遮罩强度与顶底、字体、字号、对齐、外观）
+// MARK: - StyleSheet（遮罩强度与顶底、字体、字号、对齐、外观、背景位置）
 
 struct StyleSheet: View {
     @Binding var page: JournalPage
     @Environment(\.dismiss) private var dismiss
     @AppStorage("studio.appearance") private var appearance = "dark"
+    @State private var showBgAdjust = false
 
     private var alignmentBinding: Binding<String> {
         Binding(
@@ -836,6 +874,31 @@ struct StyleSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("背景图") {
+                    Button {
+                        Haptics.tap()
+                        showBgAdjust = true
+                    } label: {
+                        Label("调整位置与缩放", systemImage: "crop")
+                    }
+                    .disabled(page.backgroundImageName == nil)
+
+                    if page.backgroundImageName != nil {
+                        sliderRow("缩放", value: $page.bgScale, range: 1 ... 4) { String(format: "%.2f×", max(1, $0)) }
+                        Button("复位位置") {
+                            page.bgScale = 1
+                            page.bgOffsetX = 0
+                            page.bgOffsetY = 0
+                            Haptics.tap()
+                        }
+                        .font(.subheadline)
+                    } else {
+                        Text("先在编辑态用左上角的「换背景」导入一张图")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("背景遮罩") {
                     sliderRow("强度", value: $page.overlayOpacity, range: 0...1.4) { "\(Int($0 * 100))%" }
                     sliderRow("顶部", value: $page.maskTop, range: 0...2) { "\(Int($0 * 100))%" }
@@ -869,7 +932,7 @@ struct StyleSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityLabel("外观模式")
-                    Text("页面本身始终按作品配色显示；浅色只作用于列表、卡片和设置。")
+                    Text("页面本身始终按作品配色显示；浅色作用于 NAVI、卡片和设置。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -891,6 +954,9 @@ struct StyleSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .sheet(isPresented: $showBgAdjust) {
+            BackgroundAdjustSheet(page: $page)
+        }
     }
 }
 
@@ -1320,6 +1386,7 @@ struct PageCard: View {
     let page: JournalPage
     let onTap: () -> Void
     var onShare: () -> Void = {}
+    @AppStorage("studio.navi.background") private var naviShowsBackground = true
     @ScaledMetric(relativeTo: .headline) private var cardTitleSize: CGFloat = 15
     @ScaledMetric(relativeTo: .caption) private var cardQuoteSize: CGFloat = 11
     @ScaledMetric(relativeTo: .caption2) private var cardSmallSize: CGFloat = 10
@@ -1350,14 +1417,19 @@ struct PageCard: View {
         .padding(.horizontal, 16)
     }
 
-    // 卡片顶部：背景图整张铺满，标题压在下方渐变上
+    // 卡片顶部：背景图整张铺满，标题压在下方渐变上；设置里关掉就变回纯色块
     private var heroBlock: some View {
         ZStack(alignment: .bottomLeading) {
             Group {
-                if let n = page.backgroundImageName,
+                if naviShowsBackground,
+                   let n = page.backgroundImageName,
                    let img = store.thumb(named: n, side: 480) ?? store.uiImage(named: n) {
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else if page.backgroundImageName != nil {
+                    PageBackgroundImage(
+                        image: img,
+                        scale: page.backgroundScaleValue,
+                        offset: page.backgroundOffsetValue
+                    )
+                } else if naviShowsBackground && page.backgroundImageName != nil {
                     LinearGradient(colors: [Color(white: 0.24), Color(white: 0.12)], startPoint: .top, endPoint: .bottom)
                 } else {
                     Rectangle().fill(Color(white: 0.14))
@@ -1504,6 +1576,7 @@ struct PageDetailView: View {
     @State private var pdfFile: ShareFile? = nil
     @State private var showStyle = false
     @State private var showHiddenHint = false
+    @State private var showBgAdjust = false
 
     private var page: JournalPage? { store.saved.first { $0.id == pageID } }
 
@@ -1633,6 +1706,10 @@ struct PageDetailView: View {
             StyleSheet(page: pageBinding)
                 .environmentObject(store)
         }
+        .sheet(isPresented: $showBgAdjust) {
+            BackgroundAdjustSheet(page: pageBinding)
+                .environmentObject(store)
+        }
         .onAppear {
             let insets = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
                 .windows.first?.safeAreaInsets
@@ -1643,11 +1720,13 @@ struct PageDetailView: View {
     @ViewBuilder
     private func background(w: CGFloat, h: CGFloat) -> some View {
         if let img = store.uiImage(named: page?.backgroundImageName) {
-            Image(uiImage: img)
-                .resizable().scaledToFill()
-                .frame(width: w, height: h)
-                .clipped()
-                .allowsHitTesting(false)
+            PageBackgroundImage(
+                image: img,
+                scale: page?.backgroundScaleValue ?? 1,
+                offset: page?.backgroundOffsetValue ?? .zero
+            )
+            .frame(width: w, height: h)
+            .allowsHitTesting(false)
         } else {
             Color(white: 0.08).frame(width: w, height: h)
         }
@@ -1694,9 +1773,31 @@ struct PageDetailView: View {
                                   let name = store.saveImageData(data) else { return }
                             var p = pageBinding.wrappedValue
                             p.backgroundImageName = name
+                            p.bgScale = 1
+                            p.bgOffsetX = 0
+                            p.bgOffsetY = 0
                             pageBinding.wrappedValue = p
                             bgPick = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                showBgAdjust = true
+                            }
                         }
+                    }
+
+                    if page?.backgroundImageName != nil {
+                        Button {
+                            Haptics.tap()
+                            dismissKeyboard()
+                            showBgAdjust = true
+                        } label: {
+                            Label("调位置", systemImage: "crop")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("调整背景图位置")
                     }
                 }
             }
