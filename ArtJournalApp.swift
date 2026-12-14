@@ -44,6 +44,7 @@ struct ArtJournalApp: App {
 
 struct MainView: View {
     @EnvironmentObject var store: JournalStore
+    @Environment(\.colorScheme) private var systemScheme
     @State private var tab = 0
     @State private var keyboardUp = false
     @State private var safeBottom: CGFloat = 34
@@ -54,7 +55,7 @@ struct MainView: View {
     @AppStorage("studio.appearance") private var appearance = "dark"
     @Namespace private var pill
 
-    // 深色 / 浅色 / 跟随系统
+    /// 深色 / 浅色 / 跟随系统
     private var preferredScheme: ColorScheme? {
         switch appearance {
         case "light": return .light
@@ -70,6 +71,11 @@ struct MainView: View {
         case "dark": return .dark
         default: return .unspecified
         }
+    }
+
+    /// 实际是不是浅色（跟随系统时要看系统，而不是只看字符串）
+    private var isLight: Bool {
+        AppTheme.isLight(appearance: appearance, scheme: systemScheme)
     }
 
     var body: some View {
@@ -113,6 +119,7 @@ struct MainView: View {
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: keyboardUp)
         .animation(.spring(response: 0.38, dampingFraction: 0.85), value: store.uiHidden)
         .preferredColorScheme(preferredScheme)
+        .environment(\.pageLight, isLight)
         .background(WindowStyleSetter(style: windowStyle))
         .sheet(isPresented: $showSettings) {
             StudioSettingsView().environmentObject(store)
@@ -137,9 +144,9 @@ struct MainView: View {
         }
     }
 
-    /// 浅色模式下用浅底，深色保持原来的暗色环境光
+    /// 浅色（含跟随系统的浅色）用浅底，深色保持原来的暗色环境光
     private var baseBackground: Color {
-        appearance == "light" ? Color.paper : ambientColor
+        isLight ? Color.paper : ambientColor
     }
 
     // 读取/写入存档出错时的可见提示，点一下关闭
