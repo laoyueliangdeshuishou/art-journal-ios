@@ -38,7 +38,7 @@ struct ActivityView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-/// 分享一个文件（比如单页导出的 PDF）
+/// 分享一个文件（比如单页导出的 PDF 文件）
 struct ShareFile: Identifiable {
     let id = UUID()
     let url: URL
@@ -1301,7 +1301,7 @@ struct PageCard: View {
         .padding(.horizontal, 16)
     }
 
-    // 顶部通栏：背景图整张铺满（不再是一道窄黑条），标题压在底部渐变上
+    // 卡片顶部：背景图整张铺满，标题压在下方渐变上
     private var heroBlock: some View {
         ZStack(alignment: .bottomLeading) {
             Group {
@@ -1331,8 +1331,7 @@ struct PageCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(page.title).font(.system(size: 15, weight: .bold)).foregroundStyle(.white).lineLimit(1)
                 Text("•").font(.caption2).foregroundStyle(.white.opacity(0.4))
-            }
-            .padding(12)
+            }.padding(12)
         }
         .frame(width: cardW, height: 156)
         .clipped()
