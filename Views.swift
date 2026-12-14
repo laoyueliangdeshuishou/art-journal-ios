@@ -98,7 +98,7 @@ struct AdaptiveImageTile: View {
     }
 }
 
-// MARK: - FixedImageStrip（不限张数，每行最多 3 张；点开可全屏、可缩放、可左右翻；编辑态长按大图可裁剪或删除）
+// MARK: - FixedImageStrip（不限张数，每行最多 3 张；点开可全屏、可缩放、可左右翻；编辑态长按大图调整显示区域）
 
 struct FixedImageStrip: View {
     @EnvironmentObject var store: JournalStore
@@ -106,7 +106,6 @@ struct FixedImageStrip: View {
     let stripHeight: CGFloat
     let containerWidth: CGFloat
     var onCrop: ((String) -> Void)? = nil
-    var onDelete: ((String) -> Void)? = nil
     @State private var fullscreen: FullscreenImage? = nil
 
     private func tileW(total: Int) -> CGFloat {
@@ -128,39 +127,20 @@ struct FixedImageStrip: View {
         return out
     }
 
+    // 编辑态：长按大图直接打开「选择显示区域」；轻点仍然看大图
     private func tile(_ name: String, width: CGFloat) -> some View {
-        let base = AdaptiveImageTile(imageName: name, height: stripHeight, width: width)
+        AdaptiveImageTile(imageName: name, height: stripHeight, width: width)
             .onTapGesture {
                 Haptics.tap()
                 let globalIndex = names.firstIndex(of: name) ?? 0
                 fullscreen = FullscreenImage(names: names, index: globalIndex)
             }
-        return Group {
-            if onCrop != nil || onDelete != nil {
-                base.contextMenu { tileMenu(name) }
-            } else {
-                base
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func tileMenu(_ name: String) -> some View {
-        if let onCrop {
-            Button {
+            .onLongPressGesture(minimumDuration: 0.35) {
+                guard let onCrop else { return }
                 Haptics.tap()
                 onCrop(name)
-            } label: {
-                Label("选择显示区域", systemImage: "crop")
             }
-        }
-        if let onDelete {
-            Button(role: .destructive) {
-                onDelete(name)
-            } label: {
-                Label("删除这张图", systemImage: "trash")
-            }
-        }
+            .accessibilityHint(onCrop != nil ? "长按调整显示区域" : "轻点查看大图")
     }
 
     var body: some View {
@@ -1093,6 +1073,13 @@ struct EntryBlock: View {
         return store.rootImageName(of: n)
     }
 
+    /// 页面上这块图的真实比例：虚线框按它显示，几行几张都算得出来
+    private var displayAspect: Double {
+        let n = max(1, page.entries.first(where: { $0.id == entryID })?.imageNames.count ?? 1)
+        let tileW: CGFloat = n == 1 ? width : (n == 2 ? (width - 2) / 2 : (width - 4) / 3)
+        return max(0.2, Double(tileW / 160))
+    }
+
     private func field(_ kp: WritableKeyPath<ArtworkEntry, String>) -> Binding<String> {
         Binding(
             get: { page.entries.first(where: { $0.id == entryID })?[keyPath: kp] ?? "" },
@@ -1161,7 +1148,7 @@ struct EntryBlock: View {
         Haptics.success()
     }
 
-    // 编辑态：缩略图长按可删除 / 选显示区域，可拖动排序，可拖到末尾，可继续添加（不限张数）
+    // 编辑态：缩略图可删除、可拖动排序、可拖到末尾、可继续添加（不限张数）
     private var editImageBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
@@ -1257,13 +1244,12 @@ struct EntryBlock: View {
     private func entryContent(i: Int) -> some View {
         let e = page.entries[i]
         VStack(alignment: .leading, spacing: 10) {
-            // 编辑时长按大图：选择显示区域 / 删除这张图
+            // 编辑时长按大图：直接调整这张图的显示区域
             FixedImageStrip(
                 names: e.imageNames,
                 stripHeight: 160,
                 containerWidth: width,
-                onCrop: editing ? { name in cropName = name } : nil,
-                onDelete: editing ? { name in removeImage(name) } : nil
+                onCrop: editing ? { name in cropName = name } : nil
             )
 
             if editing {
@@ -1326,7 +1312,7 @@ struct EntryBlock: View {
             get: { cropName != nil },
             set: { if !$0 { cropName = nil } }
         )) {
-            ImageCropSheet(imageName: cropSourceName) { img in
+            ImageCropSheet(imageName: cropSourceName, displayAspect: displayAspect) { img in
                 applyCrop(img, of: cropName)
             }
             .environmentObject(store)

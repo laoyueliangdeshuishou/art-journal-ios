@@ -40,11 +40,12 @@ struct ImageCropSheet: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.dismiss) private var dismiss
     let imageName: String          // 传进来的是原图，不是上一次裁出来的结果
+    /// 卡片 / 页面上这块图的实际比例；虚线框永远是这个形状，不随图片变
+    var displayAspect: Double = 1.5
     var onDone: (UIImage) -> Void
 
-    @State private var aspect: Double = 0        // 0 表示原图比例
     @State private var scale: Double = 1
-    @State private var offset: CGSize = .zero    // 以预览框宽高的比例表示
+    @State private var offset: CGSize = .zero    // 以虚线框宽高的比例表示
     @State private var dragBase: CGSize? = nil
     @State private var zoomBase: Double? = nil
 
@@ -57,18 +58,16 @@ struct ImageCropSheet: View {
         return Double(i.size.width / i.size.height)
     }
 
-    private var targetAspect: Double {
-        aspect > 0.01 ? aspect : imageAspect
-    }
+    private var boxAspect: Double { max(0.2, displayAspect) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
                     canvas
-                    controls
+                    zoomRow
 
-                    Text("整张图都在这里，虚线框起来的部分就是卡片和页面上会显示的范围。单指拖动、双指缩放来调整。")
+                    Text("虚线框就是页面上显示的范围，形状不变。放大后拖动图片选位置；点「复原」就回到没裁过的整张原图。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -86,8 +85,7 @@ struct ImageCropSheet: View {
                     .buttonStyle(.plain)
                     .disabled(image == nil)
 
-                    Button("复原（回到整张原图）") {
-                        aspect = 0
+                    Button("复原（看整张原图）") {
                         scale = 1
                         offset = .zero
                         Haptics.tap()
@@ -112,85 +110,74 @@ struct ImageCropSheet: View {
 
     private var canvas: some View {
         GeometryReader { geo in
-            let availW = max(geo.size.width, 1)
-            let availH = max(geo.size.height, 1)
-            let imgAspect = CGFloat(max(0.2, imageAspect))
-            let boxH = min(availH, availW / imgAspect)
-            let boxW = boxH * imgAspect
-            let box = CGSize(width: max(1, boxW), height: max(1, boxH))
-            let region = regionSize(in: box)
+            let box = boxSize(in: CGSize(width: max(geo.size.width, 1), height: max(geo.size.height, 1)))
+            let content = containSize(in: box)
 
             ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.black)
+
                 if let image {
                     Image(uiImage: image)
                         .resizable()
                         .interpolation(.high)
-                        .scaledToFill()
-                        .frame(width: box.width, height: box.height)
+                        .scaledToFit()
+                        .frame(width: content.width, height: content.height)
                         .scaleEffect(CGFloat(scale))
                         .offset(x: offset.width * box.width, y: offset.height * box.height)
                         .frame(width: box.width, height: box.height)
                         .clipped()
-                } else {
-                    Color(white: 0.15)
                 }
 
-                dimOutside(box: box, region: region)
-
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.92), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-                    .frame(width: region.width, height: region.height)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
                     .allowsHitTesting(false)
             }
             .frame(width: box.width, height: box.height)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(Rectangle())
-            .gesture(dragGesture(box: box, region: region))
-            .simultaneousGesture(zoomGesture(box: box, region: region))
+            .gesture(dragGesture(box: box, content: content))
+            .simultaneousGesture(zoomGesture(box: box, content: content))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(height: 330)
+        .frame(height: 300)
     }
 
-    private var controls: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Text("比例")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, alignment: .leading)
-                Picker("比例", selection: $aspect) {
-                    Text("方形").tag(1.0)
-                    Text("4:5").tag(0.8)
-                    Text("3:2").tag(1.5)
-                    Text("原图").tag(0.0)
+    private var zoomRow: some View {
+        HStack(spacing: 10) {
+            Text("缩放")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 34, alignment: .leading)
+            Slider(value: $scale, in: 1 ... 4)
+                .onChange(of: scale) { _, _ in
+                    offset = .zero
                 }
-                .pickerStyle(.segmented)
-            }
-            HStack(spacing: 10) {
-                Text("缩放")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, alignment: .leading)
-                Slider(value: $scale, in: 1 ... 4)
-                Text(String(format: "%.1f×", scale))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 46, alignment: .trailing)
-            }
+            Text(String(format: "%.1f×", scale))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 46, alignment: .trailing)
         }
         .padding(.horizontal, 4)
-        .onChange(of: aspect) { _, _ in
-            scale = 1
-            offset = .zero
-        }
     }
 
     // MARK: 尺寸计算
 
-    /// 虚线框的尺寸：按目标比例，在整图预览框里取最大的那一块，居中
-    private func regionSize(in box: CGSize) -> CGSize {
-        let a = CGFloat(max(0.2, targetAspect))
+    /// 虚线框：按页面上实际显示的比例，占满可用宽度
+    private func boxSize(in avail: CGSize) -> CGSize {
+        let a = CGFloat(boxAspect)
+        var w = avail.width
+        var h = w / a
+        if h > avail.height {
+            h = avail.height
+            w = h * a
+        }
+        return CGSize(width: max(40, w), height: max(40, h))
+    }
+
+    /// 整张图按比例放进框里时的大小
+    private func containSize(in box: CGSize) -> CGSize {
+        let a = CGFloat(max(0.05, imageAspect))
         var w = box.width
         var h = w / a
         if h > box.height {
@@ -200,39 +187,22 @@ struct ImageCropSheet: View {
         return CGSize(width: max(1, w), height: max(1, h))
     }
 
-    private func maxOffset(box: CGSize, region: CGSize) -> CGSize {
+    private func maxOffset(box: CGSize, content: CGSize) -> CGSize {
         let s = CGFloat(max(1, min(4, scale)))
-        let mx = max(0, (box.width * s - region.width) / 2 / max(box.width, 1))
-        let my = max(0, (box.height * s - region.height) / 2 / max(box.height, 1))
-        return CGSize(width: mx, height: my)
-    }
-
-    private func dimOutside(box: CGSize, region: CGSize) -> some View {
-        Path { p in
-            p.addRect(CGRect(origin: .zero, size: box))
-            p.addRoundedRect(
-                in: CGRect(
-                    x: (box.width - region.width) / 2,
-                    y: (box.height - region.height) / 2,
-                    width: region.width,
-                    height: region.height
-                ),
-                cornerSize: CGSize(width: 10, height: 10)
-            )
-        }
-        .fill(Color.black.opacity(0.5), style: FillStyle(eoFill: true))
-        .allowsHitTesting(false)
+        let ox = max(0, content.width * s - box.width) / 2 / max(box.width, 1)
+        let oy = max(0, content.height * s - box.height) / 2 / max(box.height, 1)
+        return CGSize(width: ox, height: oy)
     }
 
     // MARK: 手势
 
-    private func dragGesture(box: CGSize, region: CGSize) -> some Gesture {
+    private func dragGesture(box: CGSize, content: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { v in
                 guard image != nil else { return }
                 let base = dragBase ?? offset
                 if dragBase == nil { dragBase = base }
-                let m = maxOffset(box: box, region: region)
+                let m = maxOffset(box: box, content: content)
                 offset = CGSize(
                     width: min(max(base.width + v.translation.width / max(box.width, 1), -m.width), m.width),
                     height: min(max(base.height + v.translation.height / max(box.height, 1), -m.height), m.height)
@@ -241,14 +211,14 @@ struct ImageCropSheet: View {
             .onEnded { _ in dragBase = nil }
     }
 
-    private func zoomGesture(box: CGSize, region: CGSize) -> some Gesture {
+    private func zoomGesture(box: CGSize, content: CGSize) -> some Gesture {
         MagnificationGesture()
             .onChanged { v in
                 guard image != nil else { return }
                 let base = zoomBase ?? scale
                 if zoomBase == nil { zoomBase = base }
                 scale = min(4, max(1, base * Double(v)))
-                let m = maxOffset(box: box, region: region)
+                let m = maxOffset(box: box, content: content)
                 offset = CGSize(
                     width: min(max(offset.width, -m.width), m.width),
                     height: min(max(offset.height, -m.height), m.height)
@@ -262,25 +232,27 @@ struct ImageCropSheet: View {
     @MainActor
     private func renderCrop() -> UIImage? {
         guard let image else { return nil }
-        let imgAspect = CGFloat(max(0.2, imageAspect))
-        let boxW: CGFloat = max(600, 1200)
-        let boxH = boxW / imgAspect
-        let box = CGSize(width: boxW, height: boxH)
-        let region = regionSize(in: box)
+        let box = boxSize(in: CGSize(width: 1200, height: 1200 / CGFloat(boxAspect)))
+        let content = containSize(in: box)
+        let s = CGFloat(max(1, min(4, scale)))
+        let m = maxOffset(box: box, content: content)
+        let ox = min(max(offset.width, -m.width), m.width)
+        let oy = min(max(offset.height, -m.height), m.height)
 
-        let content = Image(uiImage: image)
-            .resizable()
-            .interpolation(.high)
-            .scaledToFill()
-            .frame(width: box.width, height: box.height)
-            .scaleEffect(CGFloat(scale))
-            .offset(x: offset.width * box.width, y: offset.height * box.height)
-            .frame(width: box.width, height: box.height)
-            .clipped()
-            .frame(width: region.width, height: region.height)
-            .clipped()
+        let view = ZStack {
+            Color.black
+            Image(uiImage: image)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: content.width, height: content.height)
+                .scaleEffect(s)
+                .offset(x: ox * box.width, y: oy * box.height)
+        }
+        .frame(width: box.width, height: box.height)
+        .clipped()
 
-        let renderer = ImageRenderer(content: content)
+        let renderer = ImageRenderer(content: view)
         renderer.scale = 1
         return renderer.uiImage
     }
