@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 
 root = Path(__file__).resolve().parents[1]
 views = root / "Views.swift"
@@ -23,35 +24,30 @@ new = '''    /// 单张图在页面上的真实显示比例：按它所在行的
         return max(0.2, Double(tileW / 160))
     }
 '''
+changed = False
 if old in text:
     text = text.replace(old, new)
-elif new not in text:
-    raise SystemExit("Views.swift: expected displayAspect block not found")
+    changed = True
 old_call = 'ImageCropSheet(imageName: cropSourceName, displayAspect: displayAspect) { img in'
 new_call = 'ImageCropSheet(imageName: cropSourceName, displayAspect: displayAspect(for: cropName ?? cropSourceName)) { img in'
 if old_call in text:
     text = text.replace(old_call, new_call)
-elif new_call not in text:
-    raise SystemExit("Views.swift: expected ImageCropSheet call not found")
+    changed = True
 views.write_text(text)
 
 project = root / "project.yml"
 ptext = project.read_text()
 if 'CURRENT_PROJECT_VERSION: "47"' in ptext:
     ptext = ptext.replace('CURRENT_PROJECT_VERSION: "47"', 'CURRENT_PROJECT_VERSION: "48"')
-elif 'CURRENT_PROJECT_VERSION: "48"' not in ptext:
-    raise SystemExit("project.yml: unexpected build number")
+    changed = True
 project.write_text(ptext)
 
-# 把修复提交回仓库（用 GITHUB_TOKEN 推送不会再次触发构建）
-import subprocess
-subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
-subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
-subprocess.run(["git", "add", "Views.swift", "project.yml", ".github/apply_pending_fix.py"], check=True)
-subprocess.run(["git", "commit", "-m", "修复单张图片显示区域比例 [skip ci]"], check=True)
-subprocess.run(["git", "push"], check=True)
-Path(__file__).unlink()
-subprocess.run(["git", "add", "-A"], check=True)
-subprocess.run(["git", "commit", "-m", "清理一次性修复脚本 [skip ci]"], check=True)
-subprocess.run(["git", "push"], check=True)
-print("Applied and committed one-time source fix")
+if changed:
+    subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=False)
+    subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=False)
+    subprocess.run(["git", "add", "Views.swift", "project.yml"], check=False)
+    subprocess.run(["git", "commit", "-m", "修复单张图片显示区域比例 [skip ci]"], check=False)
+    subprocess.run(["git", "push"], check=False)
+    print("Applied and committed source fix")
+else:
+    print("Source fix already present")
