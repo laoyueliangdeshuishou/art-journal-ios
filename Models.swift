@@ -35,23 +35,52 @@ enum Haptics {
     }
 }
 
+// MARK: - 外观判定（深色 / 浅色 / 跟随系统只有这一个判断入口）
+
+enum AppTheme {
+    /// 当前实际是否浅色：显式浅色，或跟随系统且系统是浅色
+    static func isLight(appearance: String, scheme: ColorScheme) -> Bool {
+        switch appearance {
+        case "light": return true
+        case "system": return scheme == .light
+        default: return false
+        }
+    }
+}
+
+/// 作品页（IHOR / 详情）是否按浅色绘制。导出、分享图始终按深色，保证成品配色不变。
+private struct PageLightKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var pageLight: Bool {
+        get { self[PageLightKey.self] }
+        set { self[PageLightKey.self] = newValue }
+    }
+}
+
 // MARK: - Mask helper（强度 + 顶部 / 底部可分别调节）
 
-func maskStops(strength: Double, top: Double, bottom: Double) -> [Gradient.Stop] {
+/// light = true 时用白色 scrim（浅色作品页上压暗反而看不清）
+func maskStops(strength: Double, top: Double, bottom: Double, light: Bool = false) -> [Gradient.Stop] {
     let k = max(0.0, min(1.4, strength))
     let t = max(0.0, min(2.0, top))
     let b = max(0.0, min(2.0, bottom))
+    func scrim(_ a: Double) -> Color {
+        light ? Color.white.opacity(a) : Color.black.opacity(a)
+    }
     return [
-        .init(color: .black.opacity(0.04 * k * t), location: 0),
-        .init(color: .black.opacity(0.22 * k * t), location: 0.35),
-        .init(color: .black.opacity(0.55 * k * b), location: 0.62),
-        .init(color: .black.opacity(0.78 * k * b), location: 1.0)
+        .init(color: scrim(0.04 * k * t), location: 0),
+        .init(color: scrim(0.22 * k * t), location: 0.35),
+        .init(color: scrim(0.55 * k * b), location: 0.62),
+        .init(color: scrim(0.78 * k * b), location: 1.0)
     ]
 }
 
-/// 只有整体强度时的旧入口（PDF、分享图等仍然用这一个）
+/// 只有整体强度时的旧入口（PDF、分享图等仍然用这一个，始终深色）
 func maskStops(_ strength: Double) -> [Gradient.Stop] {
-    maskStops(strength: strength, top: 1, bottom: 1)
+    maskStops(strength: strength, top: 1, bottom: 1, light: false)
 }
 
 // MARK: - Adaptive colors（浅色模式下自动反相）
@@ -180,9 +209,14 @@ struct JournalPage: Identifiable, Codable {
 // MARK: - Quote style helpers
 
 extension JournalPage {
-    /// 按这一页的设置生成遮罩渐变（顶部、底部分别生效）
+    /// 按这一页的设置生成遮罩渐变（顶部、底部分别生效）；导出用深色
     var maskGradientStops: [Gradient.Stop] {
-        maskStops(strength: overlayOpacity, top: maskTop, bottom: maskBottom)
+        maskGradientStops(light: false)
+    }
+
+    /// 浅色作品页用白色 scrim
+    func maskGradientStops(light: Bool) -> [Gradient.Stop] {
+        maskStops(strength: overlayOpacity, top: maskTop, bottom: maskBottom, light: light)
     }
 
     /// 背景图缩放（限制在 1...4，避免露出边缘）
