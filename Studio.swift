@@ -2,18 +2,6 @@ import SwiftUI
 import UIKit
 import LocalAuthentication
 
-// MARK: - 版本
-
-enum AppInfo {
-    static var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-    }
-    static var build: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-    }
-    static var text: String { "\(version) (\(build))" }
-}
-
 // MARK: - 统计
 
 struct StudioStats {
@@ -33,6 +21,13 @@ func studioStamp() -> String {
     let f = DateFormatter()
     f.dateFormat = "yyyyMMdd-HHmmss"
     return f.string(from: Date())
+}
+
+/// 显示用版本号：短版本 + 构建号
+func studioVersionText() -> String {
+    let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+    let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "—"
+    return "\(v) (\(b))"
 }
 
 /// 把图片按「填满」方式画进矩形并裁掉溢出部分，用于 PDF 里的背景和条目图片。
@@ -75,6 +70,17 @@ enum StudioAuth {
 
 extension JournalStore {
     private var studioDataURL: URL { folder.appendingPathComponent("journal-data.json") }
+    private var studioSnapshotDir: URL { folder.appendingPathComponent("snapshots", isDirectory: true) }
+
+    /// 快照功能已移除：顺手清掉旧版本留下的快照文件
+    func studioRemoveSnapshots() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: studioSnapshotDir.path) else { return }
+        if let files = try? fm.contentsOfDirectory(at: studioSnapshotDir, includingPropertiesForKeys: nil) {
+            for f in files { try? fm.removeItem(at: f) }
+        }
+        try? fm.removeItem(at: studioSnapshotDir)
+    }
 
     // 统计
     func studioStats() -> StudioStats {
@@ -148,34 +154,29 @@ extension JournalStore {
         } catch { return nil }
     }
 
-    /// 单页导出 PDF：只导出传进来的这一页。
-    func studioExportPagePDF(_ page: JournalPage) -> URL? {
-        let label = studioFileLabel(page.title, fallback: "页面")
-        return studioWritePDF(pages: [page], label: label)
-    }
-
-    /// 全部页面导出 PDF。
+    /// 全部页面导出 PDF
     func studioExportPDF() -> URL? {
         let pages = saved.isEmpty ? drafts : saved
         guard !pages.isEmpty else { return nil }
-        return studioWritePDF(pages: pages, label: "全部")
+        return studioWritePDF(pages: pages, name: "ArtJournal-\(studioStamp()).pdf")
     }
 
-    private func studioFileLabel(_ raw: String, fallback: String) -> String {
-        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = t.isEmpty ? fallback : t
-        let bad = CharacterSet(charactersIn: "/\\:?%*|\"<>#\r\n\t")
-        let cleaned = base.components(separatedBy: bad).joined(separator: "-")
-        return String(cleaned.prefix(24))
+    /// 只导出当前这一页（文件名带上标题）
+    func studioExportPagePDF(_ page: JournalPage) -> URL? {
+        let slug = page.title
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let base = slug.isEmpty ? "ArtJournal-页面" : "ArtJournal-" + String(slug.prefix(20))
+        return studioWritePDF(pages: [page], name: "\(base)-\(studioStamp()).pdf")
     }
 
-    /// PDF 排版：背景图、标签、条目图片都按原样画进去，跨页时自动翻页。
-    private func studioWritePDF(pages: [JournalPage], label: String) -> URL? {
+    /// 把若干页画进一个 PDF：背景图、标签、条目图片都按原样画进去，超长自动翻页。
+    private func studioWritePDF(pages: [JournalPage], name: String) -> URL? {
         guard !pages.isEmpty else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: 595, height: 842)
         let renderer = UIGraphicsPDFRenderer(bounds: bounds)
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ArtJournal-\(label)-\(studioStamp()).pdf")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         let titleFont = UIFont.systemFont(ofSize: 24, weight: .semibold)
         let bodyFont = UIFont.systemFont(ofSize: 13)
         let smallFont = UIFont.systemFont(ofSize: 12)
@@ -292,11 +293,6 @@ struct StudioLockView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 6)
-
-                Text("v" + AppInfo.text)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.25))
-                    .padding(.top, 10)
             }
         }
         .onAppear {
@@ -381,7 +377,7 @@ struct StudioSettingsView: View {
         NavigationStack {
             List {
                 Section("关于") {
-                    row("版本", "v" + AppInfo.text)
+                    row("版本号", studioVersionText())
                 }
 
                 Section("概况") {
@@ -436,9 +432,6 @@ struct StudioSettingsView: View {
                 }
 
                 Section("导出") {
-                    Text("单页 PDF：在 NAVI 里打开某一页，点顶部的「导出这一页 PDF」")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                     Button("全部页面导出 PDF") {
                         pdfURL = store.studioExportPDF()
                         if pdfURL == nil { toast = "没有可导出的页面" }
@@ -453,6 +446,9 @@ struct StudioSettingsView: View {
                     if let u = jsonURL {
                         ShareLink(item: u) { Text("分享存档文件") }
                     }
+                    Text("单页导出：打开某一页，点右上角 doc 图标")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("标签") {
@@ -487,6 +483,7 @@ struct StudioSettingsView: View {
 
     private func refresh() {
         stats = store.studioStats()
+        store.studioRemoveSnapshots()
     }
 
     private func row(_ label: String, _ value: String) -> some View {
