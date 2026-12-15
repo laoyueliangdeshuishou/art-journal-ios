@@ -100,8 +100,13 @@ struct UndoGestureBridge: UIViewControllerRepresentable {
 @main
 struct ArtJournalApp: App {
     @StateObject private var store = JournalStore()
+    @StateObject private var cloudSync = CloudSyncManager()
     var body: some Scene {
-        WindowGroup { MainView().environmentObject(store) }
+        WindowGroup {
+            MainView()
+                .environmentObject(store)
+                .environmentObject(cloudSync)
+        }
     }
 }
 
