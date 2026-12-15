@@ -184,13 +184,25 @@ final class CloudSyncManager: ObservableObject {
                 message = "发现其他设备的新版本，已暂停自动上传，避免覆盖云端数据。"
                 return
             }
-            try await uploadSnapshot(from: store, userID: session.user.id)
+            let remote = try await fetchCloudMeta(userID: session.user.id)
+            if let remote, remote.version > lastSyncedVersion, remote.device_id != deviceID {
+                hasSyncConflict = true
+                message = "发现其他设备的新版本，已暂停自动上传，避免覆盖云端数据。"
+                return
+            }
+            try await uploadSnapshot(from: store, userID: session.user.id, automatic: true, expectedVersion: remote?.version)
             UserDefaults.standard.set(false, forKey: pendingUploadKey)
             errorMessage = nil
             message = "自动同步完成。"
         } catch {
-            UserDefaults.standard.set(true, forKey: pendingUploadKey)
-            errorMessage = "自动同步暂未完成，已保留待同步状态：\(error.localizedDescription)"
+            let nsError = error as NSError
+            if nsError.domain == "ArtJournalCloud" && nsError.code == 409 {
+                hasSyncConflict = true
+                message = "同步期间云端版本发生变化，自动上传已暂停。请先检查云端存档。"
+            } else {
+                UserDefaults.standard.set(true, forKey: pendingUploadKey)
+                errorMessage = "自动同步暂未完成，已保留待同步状态：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -254,7 +266,7 @@ final class CloudSyncManager: ObservableObject {
         }
     }
 
-    private func uploadSnapshot(from store: JournalStore, userID: UUID) async throws {
+    private func uploadSnapshot(from store: JournalStore, userID: UUID, automatic: Bool = false, expectedVersion: Int64? = nil) async throws {
         let snapshot = store.cloudSnapshot()
         let imageNames = store.cloudImageNames(in: snapshot)
         // 所有图片上传成功后才发布 JSON 快照，避免云端出现半份存档。
@@ -272,7 +284,25 @@ final class CloudSyncManager: ObservableObject {
             )
         }
         let row = CloudSnapshotWrite(user_id: userID, payload: snapshot, device_id: deviceID)
-        try await client.from("journal_snapshots").upsert(row, onConflict: "user_id").execute()
+        if automatic {
+            if let expectedVersion {
+                let response = try await client.from("journal_snapshots")
+                    .update(row)
+                    .eq("user_id", value: userID.uuidString)
+                    .eq("version", value: expectedVersion)
+                    .select("version,device_id")
+                    .execute()
+                let updated = try JSONDecoder().decode([CloudSnapshotMetaRow].self, from: response.data)
+                guard !updated.isEmpty else {
+                    throw NSError(domain: "ArtJournalCloud", code: 409,
+                        userInfo: [NSLocalizedDescriptionKey: "云端版本已被其他设备更新。"])
+                }
+            } else {
+                try await client.from("journal_snapshots").insert(row).execute()
+            }
+        } else {
+            try await client.from("journal_snapshots").upsert(row, onConflict: "user_id").execute()
+        }
         let meta = try await fetchCloudMeta(userID: userID)
         if let version = meta?.version {
             UserDefaults.standard.set(Int(version), forKey: lastVersionKey)
