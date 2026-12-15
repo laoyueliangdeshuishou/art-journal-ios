@@ -123,6 +123,7 @@ struct MainView: View {
     @State private var unlocked = false
     @AppStorage("studio.lock.enabled") private var lockEnabled = false
     @AppStorage("studio.appearance") private var appearance = "dark"
+    @AppStorage("studio.logo.selected") private var selectedLogoID = "logo-one"
     @Namespace private var pill
 
     /// 深色 / 浅色 / 跟随系统
@@ -292,12 +293,23 @@ struct MainView: View {
                 showSettings = true
             }
         } label: {
-            Text("O-O")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .tracking(2)
-                .foregroundStyle(showSettings ? Color.ink(0.95) : Color.ink(0.45))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Capsule())
+            Group {
+                if selectedLogoID == "logo-one", let image = UIImage(named: "LogoOne") {
+                    Image(uiImage: image).resizable().scaledToFit().padding(9)
+                } else if selectedLogoID == "logo-two", let image = UIImage(named: "LogoTwo") {
+                    Image(uiImage: image).resizable().scaledToFit().padding(9)
+                } else if selectedLogoID.hasPrefix("custom-"),
+                          let image = UIImage(contentsOfFile: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                            .appendingPathComponent("CustomLogos", isDirectory: true)
+                            .appendingPathComponent(String(selectedLogoID.dropFirst(7))).path) {
+                    Image(uiImage: image).resizable().scaledToFit().padding(9)
+                } else {
+                    Text("O-O").font(.system(size: 11, weight: .bold, design: .rounded)).tracking(2)
+                        .foregroundStyle(showSettings ? Color.ink(0.95) : Color.ink(0.45))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
