@@ -61,11 +61,12 @@ final class CloudSyncManager: ObservableObject {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let session = try await client.auth.verifyOTP(
+            try await client.auth.verifyOTP(
                 email: pendingEmail,
                 token: code,
                 type: .email
             )
+            let session = try await client.auth.session
             accountEmail = session.user.email
             verificationCode = ""
             hasPendingCode = false
