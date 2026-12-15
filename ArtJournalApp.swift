@@ -196,6 +196,9 @@ struct MainView: View {
         .sheet(isPresented: $showSettings) {
             StudioSettingsView().environmentObject(store).preferredColorScheme(preferredScheme).environment(\.pageLight, isLight)
         }
+        .onChange(of: selectedLogoID) { _, id in
+            syncAlternateAppIcon(for: id)
+        }
         .onChange(of: tab) { _, t in
             if t == 1 { store.uiHidden = false }
         }
@@ -210,9 +213,21 @@ struct MainView: View {
                 .windows.first?.safeAreaInsets
             safeBottom = insets?.bottom ?? 34
             safeTop = insets?.top ?? 50
+            syncAlternateAppIcon(for: selectedLogoID)
             if lockEnabled && !unlocked {
                 StudioAuth.authenticate { ok in if ok { unlocked = true } }
             }
+        }
+    }
+
+    private func syncAlternateAppIcon(for logoID: String) {
+        // 自定义 Logo 只用于应用内显示；保留最近一次选择的预置桌面图标。
+        guard logoID == "logo-one" || logoID == "logo-two",
+              UIApplication.shared.supportsAlternateIcons else { return }
+        let iconName: String? = logoID == "logo-two" ? "AppIconTwo" : nil
+        guard UIApplication.shared.alternateIconName != iconName else { return }
+        UIApplication.shared.setAlternateIconName(iconName) { error in
+            if let error { print("切换应用图标失败：\(error.localizedDescription)") }
         }
     }
 
@@ -293,27 +308,15 @@ struct MainView: View {
                 showSettings = true
             }
         } label: {
-            Group {
-                if selectedLogoID == "logo-one", let image = UIImage(named: "LogoOne") {
-                    Image(uiImage: image).resizable().scaledToFit().padding(9)
-                } else if selectedLogoID == "logo-two", let image = UIImage(named: "LogoTwo") {
-                    Image(uiImage: image).resizable().scaledToFit().padding(9)
-                } else if selectedLogoID.hasPrefix("custom-"),
-                          let image = UIImage(contentsOfFile: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                            .appendingPathComponent("CustomLogos", isDirectory: true)
-                            .appendingPathComponent(String(selectedLogoID.dropFirst(7))).path) {
-                    Image(uiImage: image).resizable().scaledToFit().padding(9)
-                } else {
-                    Text("O-O").font(.system(size: 11, weight: .bold, design: .rounded)).tracking(2)
-                        .foregroundStyle(showSettings ? Color.ink(0.95) : Color.ink(0.45))
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Capsule())
+            Image(systemName: "gearshape")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(showSettings ? Color.ink(0.95) : Color.ink(0.45))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityLabel("O-O")
+        .accessibilityLabel("设置")
         .accessibilityHint("打开设置")
     }
 

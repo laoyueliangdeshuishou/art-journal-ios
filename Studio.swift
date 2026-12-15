@@ -317,6 +317,8 @@ struct StudioTagsView: View {
     var body: some View {
         NavigationStack {
             List {
+
+
                 if tags.isEmpty {
                     Text("还没有标签，先在某个页面上添加")
                         .font(.footnote)
@@ -413,13 +415,13 @@ struct StudioSettingsView: View {
     }
     private func importCustomLogo(_ item: PhotosPickerItem) {
         Task {
-            guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.9) else {
+            guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data), let png = image.pngData() else {
                 await MainActor.run { logoNotice = "无法读取这张图片，请重新选择。" }; return
             }
             do {
                 try FileManager.default.createDirectory(at: customLogoDirectory, withIntermediateDirectories: true)
-                let filename = UUID().uuidString.lowercased() + ".jpg"
-                try jpeg.write(to: customLogoDirectory.appendingPathComponent(filename), options: .atomic)
+                let filename = UUID().uuidString.lowercased() + ".png"
+                try png.write(to: customLogoDirectory.appendingPathComponent(filename), options: .atomic)
                 await MainActor.run {
                     let id = "custom-" + filename
                     customLogoFiles.append(id)
@@ -441,7 +443,7 @@ struct StudioSettingsView: View {
             VStack(spacing: 6) {
                 ZStack(alignment: .topTrailing) {
                     if let image = logoImage(for: id) {
-                        Image(uiImage: image).resizable().scaledToFill().frame(maxWidth: .infinity).frame(height: 88).clipped().clipShape(RoundedRectangle(cornerRadius: 12))
+                        Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: .infinity).frame(height: 88).clipShape(RoundedRectangle(cornerRadius: 12))
                     } else { RoundedRectangle(cornerRadius: 12).fill(.secondary.opacity(0.15)).frame(height: 88) }
                     if selectedLogoID == id { Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(.green).padding(5) }
                 }
@@ -455,6 +457,70 @@ struct StudioSettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("云同步账号") {
+                    if let email = cloudSync.accountEmail {
+                        Label(email, systemImage: "checkmark.icloud.fill")
+                            .font(.footnote)
+                        Text("可备份完整作品、草稿、回收站和图片。首次备份或恢复后，可自动上传本机修改。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Toggle("自动云同步（本机修改自动上传）", isOn: Binding(
+                            get: { cloudSync.autoSyncEnabled },
+                            set: { enabled in
+                                if enabled { cloudSync.enableAutoSync(for: store) }
+                                else { cloudSync.disableAutoSync() }
+                            }
+                        ))
+                        if cloudSync.hasSyncConflict {
+                            Label("检测到其他设备更新，自动上传已暂停", systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+                        Button("立即备份本机到云端") {
+                            Task { await cloudSync.uploadLocalBackup(from: store) }
+                        }
+                        .disabled(cloudSync.isLoading)
+                        Button("从云端恢复到本机") {
+                            confirmCloudRestore = true
+                        }
+                        .disabled(cloudSync.isLoading)
+                        Button("退出云端账号", role: .destructive) {
+                            Task { await cloudSync.signOut() }
+                        }
+                        .disabled(cloudSync.isLoading)
+                    } else {
+                        TextField("邮箱地址", text: $cloudSync.emailInput)
+                            .textContentType(.emailAddress)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button(cloudSync.hasPendingCode ? "重新发送验证码" : "发送邮箱验证码") {
+                            Task { await cloudSync.sendVerificationCode() }
+                        }
+                        .disabled(cloudSync.isLoading)
+                        if cloudSync.hasPendingCode {
+                            TextField("输入邮箱收到的验证码", text: $cloudSync.verificationCode)
+                                .keyboardType(.numberPad)
+                            Button("验证并连接账号") {
+                                Task { await cloudSync.verifyCode() }
+                            }
+                            .disabled(cloudSync.isLoading || cloudSync.verificationCode.isEmpty)
+                        }
+                    }
+                    if cloudSync.isLoading {
+                        ProgressView()
+                    }
+                    if let message = cloudSync.message {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if let error = cloudSync.errorMessage {
+                        Text(error).font(.footnote).foregroundStyle(.red)
+                    }
+                    Text("云端登录不会覆盖或删除本机存档。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("外观") {
                     Picker("模式", selection: $appearance) {
                         Text("深色").tag("dark")
@@ -466,28 +532,27 @@ struct StudioSettingsView: View {
                         get: { effectiveSystemTextColor },
                         set: { systemTextColor = $0.hexRGB }
                     ), supportsOpacity: false)
-                }
 
-
-                Section("应用 Logo") {
                     HStack(spacing: 12) {
                         if let image = logoImage(for: selectedLogoID) {
-                            Image(uiImage: image).resizable().scaledToFill().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 14))
+                            Image(uiImage: image).resizable().scaledToFit().frame(width: 64, height: 64)
                         }
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("当前使用").font(.headline)
-                            Text(selectedLogoID == "logo-one" ? "默认款 · 第一张" : selectedLogoID == "logo-two" ? "第二张" : "自定义 Logo").font(.caption).foregroundStyle(.secondary)
+                            Text("当前 Logo").font(.headline)
+                            Text(selectedLogoID == "logo-one" ? "第一款" : selectedLogoID == "logo-two" ? "第二款" : "自定义 Logo")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                        logoChoice("logo-one", title: "默认款")
+                        logoChoice("logo-one", title: "第一款")
                         logoChoice("logo-two", title: "第二款")
                         ForEach(customLogoFiles, id: \.self) { id in logoChoice(id, title: "自定义") }
                     }
-                    PhotosPicker(selection: $logoPickerItem, matching: .images) { Label("单张添加 Logo", systemImage: "photo") }
+                    PhotosPicker(selection: $logoPickerItem, matching: .images) {
+                        Label("从相册选择 Logo", systemImage: "photo")
+                    }
                     .onChange(of: logoPickerItem) { _, item in if let item { importCustomLogo(item) } }
                     if let logoNotice { Text(logoNotice).font(.footnote).foregroundStyle(.secondary) }
-                    Text("默认使用第一张。每次只能从相册添加一张；自定义图片保存在本机。长按自定义 Logo 可删除。").font(.footnote).foregroundStyle(.secondary)
                 }
 
                 Section("NAVI") {
@@ -587,69 +652,7 @@ struct StudioSettingsView: View {
                     Button("管理标签（\(store.allTags.count)）") { showTags = true }
                 }
 
-                Section("云同步账号") {
-                    if let email = cloudSync.accountEmail {
-                        Label(email, systemImage: "checkmark.icloud.fill")
-                            .font(.footnote)
-                        Text("可备份完整作品、草稿、回收站和图片。首次备份或恢复后，可自动上传本机修改。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Toggle("自动云同步（本机修改自动上传）", isOn: Binding(
-                            get: { cloudSync.autoSyncEnabled },
-                            set: { enabled in
-                                if enabled { cloudSync.enableAutoSync(for: store) }
-                                else { cloudSync.disableAutoSync() }
-                            }
-                        ))
-                        if cloudSync.hasSyncConflict {
-                            Label("检测到其他设备更新，自动上传已暂停", systemImage: "exclamationmark.triangle.fill")
-                                .font(.footnote)
-                                .foregroundStyle(.orange)
-                        }
-                        Button("立即备份本机到云端") {
-                            Task { await cloudSync.uploadLocalBackup(from: store) }
-                        }
-                        .disabled(cloudSync.isLoading)
-                        Button("从云端恢复到本机") {
-                            confirmCloudRestore = true
-                        }
-                        .disabled(cloudSync.isLoading)
-                        Button("退出云端账号", role: .destructive) {
-                            Task { await cloudSync.signOut() }
-                        }
-                        .disabled(cloudSync.isLoading)
-                    } else {
-                        TextField("邮箱地址", text: $cloudSync.emailInput)
-                            .textContentType(.emailAddress)
-                            .keyboardType(.emailAddress)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Button(cloudSync.hasPendingCode ? "重新发送验证码" : "发送邮箱验证码") {
-                            Task { await cloudSync.sendVerificationCode() }
-                        }
-                        .disabled(cloudSync.isLoading)
-                        if cloudSync.hasPendingCode {
-                            TextField("输入邮箱收到的验证码", text: $cloudSync.verificationCode)
-                                .keyboardType(.numberPad)
-                            Button("验证并连接账号") {
-                                Task { await cloudSync.verifyCode() }
-                            }
-                            .disabled(cloudSync.isLoading || cloudSync.verificationCode.isEmpty)
-                        }
-                    }
-                    if cloudSync.isLoading {
-                        ProgressView()
-                    }
-                    if let message = cloudSync.message {
-                        Text(message).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if let error = cloudSync.errorMessage {
-                        Text(error).font(.footnote).foregroundStyle(.red)
-                    }
-                    Text("云端登录不会覆盖或删除本机存档。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+
 
                 Section("隐私") {
                     Toggle("启动时解锁", isOn: $lockEnabled)

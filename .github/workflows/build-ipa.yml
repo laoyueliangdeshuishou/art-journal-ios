@@ -55,9 +55,11 @@ jobs:
 
       - name: Generate App Icon asset
         run: |
-          mkdir -p Assets.xcassets/AppIcon.appiconset
+          mkdir -p Assets.xcassets/AppIcon.appiconset Assets.xcassets/AppIconTwo.appiconset
           rsvg-convert --width 1024 --height 1024 AppIcon.svg \
             --output Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          rsvg-convert --width 1024 --height 1024 AppIconTwo.svg \
+            --output Assets.xcassets/AppIconTwo.appiconset/AppIconTwo.png
           cat > Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
           {
             "images": [
@@ -74,7 +76,14 @@ jobs:
             }
           }
           JSON
+          cat > Assets.xcassets/AppIconTwo.appiconset/Contents.json <<'JSON'
+          {
+            "images": [{"filename":"AppIconTwo.png","idiom":"universal","platform":"ios","size":"1024x1024"}],
+            "info": {"author":"xcode","version":1}
+          }
+          JSON
           test -s Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          test -s Assets.xcassets/AppIconTwo.appiconset/AppIconTwo.png
 
       - name: Generate Logo Gallery assets
         run: |

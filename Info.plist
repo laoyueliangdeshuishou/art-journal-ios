@@ -22,6 +22,24 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array><string>AppIcon</string></array>
+			<key>UIPrerenderedIcon</key><false/>
+		</dict>
+		<key>CFBundleAlternateIcons</key>
+		<dict>
+			<key>AppIconTwo</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array><string>AppIconTwo</string></array>
+				<key>UIPrerenderedIcon</key><false/>
+			</dict>
+		</dict>
+	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>NSPhotoLibraryUsageDescription</key>
