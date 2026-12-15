@@ -379,6 +379,13 @@ struct StudioSettingsView: View {
     private var preferredScheme: ColorScheme? {
         switch appearance { case "light": return .light; case "system": return nil; default: return .dark }
     }
+    private var resolvedSettingsScheme: ColorScheme {
+        switch appearance {
+        case "light": return .light
+        case "system": return systemScheme
+        default: return .dark
+        }
+    }
     private var effectiveSystemTextColor: Color {
         if systemTextColor == "AUTO" {
             switch appearance { case "light": return .black; case "system": return systemScheme == .light ? .black : .white; default: return .white }
@@ -415,6 +422,7 @@ struct StudioSettingsView: View {
                                 else { cloudSync.disableAutoSync() }
                             }
                         ))
+                        .tint(.blue)
                         if cloudSync.hasSyncConflict {
                             Label("检测到其他设备更新，自动上传已暂停", systemImage: "exclamationmark.triangle.fill")
                                 .font(.footnote)
@@ -481,6 +489,7 @@ struct StudioSettingsView: View {
 
                 Section("NAVI") {
                     Toggle("卡片显示背景图", isOn: $naviShowsBackground)
+                        .tint(.blue)
                 }
 
                 Section("关于") {
@@ -566,6 +575,7 @@ struct StudioSettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     Toggle("加上署名水印", isOn: $watermarkOn)
+                        .tint(.blue)
                     if watermarkOn {
                         TextField("署名，比如 @你的名字", text: $watermarkText)
                     }
@@ -580,6 +590,7 @@ struct StudioSettingsView: View {
 
                 Section("隐私") {
                     Toggle("启动时解锁", isOn: $lockEnabled)
+                        .tint(.blue)
                     Text(StudioAuth.available() ? "使用 Face ID 或设备密码" : "设备未设置密码，暂时无法启用")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -600,7 +611,7 @@ struct StudioSettingsView: View {
                 }
             }
         }
-        .preferredColorScheme(preferredScheme)
+        .preferredColorScheme(resolvedSettingsScheme)
         .onAppear { refresh() }
         .task { await cloudSync.restoreSession(); cloudSync.startAutoSync(for: store) }
         .onChange(of: cloudSync.accountEmail) { _, email in

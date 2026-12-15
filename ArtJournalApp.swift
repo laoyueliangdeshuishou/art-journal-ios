@@ -193,7 +193,9 @@ struct MainView: View {
         .environment(\.pageLight, isLight)
         .background(WindowStyleSetter(style: windowStyle))
         .sheet(isPresented: $showSettings) {
-            StudioSettingsView().environmentObject(store).preferredColorScheme(preferredScheme).environment(\.pageLight, isLight)
+            StudioSettingsView().environmentObject(store)
+                .preferredColorScheme(appearance == "system" ? systemScheme : preferredScheme)
+                .environment(\.pageLight, isLight)
         }
         .onChange(of: tab) { _, t in
             if t == 1 { store.uiHidden = false }
