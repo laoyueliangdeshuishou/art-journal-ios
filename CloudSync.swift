@@ -283,7 +283,7 @@ final class CloudSyncManager: ObservableObject {
                 let response = try await client.from("journal_snapshots")
                     .update(row)
                     .eq("user_id", value: userID.uuidString)
-                    .eq("version", value: expectedVersion)
+                    .eq("version", value: Int(expectedVersion))
                     .select("version,device_id")
                     .execute()
                 let updated = try JSONDecoder().decode([CloudSnapshotMetaRow].self, from: response.data)
