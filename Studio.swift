@@ -597,6 +597,9 @@ struct StudioSettingsView: View {
         .preferredColorScheme(preferredScheme)
         .onAppear { refresh() }
         .task { await cloudSync.restoreSession(); cloudSync.startAutoSync(for: store) }
+        .onChange(of: cloudSync.accountEmail) { _, email in
+            if email != nil { cloudSync.startAutoSync(for: store) }
+        }
         .confirmationDialog("恢复云端存档将替换当前本机内容", isPresented: $confirmCloudRestore, titleVisibility: .visible) {
             Button("确认恢复云端存档", role: .destructive) {
                 Task { await cloudSync.restoreCloudBackup(to: store) }

@@ -178,12 +178,6 @@ final class CloudSyncManager: ObservableObject {
         defer { isLoading = false }
         do {
             let session = try await client.auth.session
-            if let remote = try await fetchCloudMeta(userID: session.user.id),
-               remote.version > lastSyncedVersion, remote.device_id != deviceID {
-                hasSyncConflict = true
-                message = "发现其他设备的新版本，已暂停自动上传，避免覆盖云端数据。"
-                return
-            }
             let remote = try await fetchCloudMeta(userID: session.user.id)
             if let remote, remote.version > lastSyncedVersion, remote.device_id != deviceID {
                 hasSyncConflict = true
