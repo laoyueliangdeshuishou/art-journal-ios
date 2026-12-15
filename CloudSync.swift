@@ -113,7 +113,7 @@ final class CloudSyncManager: ObservableObject {
                     )
                 }
                 try await client.storage.from("journal-images").upload(
-                    path: "\(session.user.id.uuidString)/\(name)",
+                    path: "\(session.user.id.uuidString.lowercased())/\(name)",
                     file: fileURL,
                     options: FileOptions(contentType: "image/jpeg", upsert: true)
                 )
@@ -153,7 +153,7 @@ final class CloudSyncManager: ObservableObject {
             // Download all referenced images first. A failed download never replaces the local JSON.
             let imageNames = store.cloudImageNames(in: row.payload)
             for name in imageNames {
-                let path = "\(session.user.id.uuidString)/\(name)"
+                let path = "\(session.user.id.uuidString.lowercased())/\(name)"
                 let data = try await client.storage.from("journal-images").download(path: path)
                 try data.write(to: store.cloudImageURL(named: name), options: .atomic)
             }
