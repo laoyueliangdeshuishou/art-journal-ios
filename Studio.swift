@@ -367,6 +367,7 @@ struct StudioTagsView: View {
 
 struct StudioSettingsView: View {
     @EnvironmentObject var store: JournalStore
+    @EnvironmentObject var cloudSync: CloudSyncManager
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var systemScheme
     @AppStorage("studio.lock.enabled") private var lockEnabled = false
@@ -550,6 +551,48 @@ struct StudioSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("云同步账号") {
+                    if let email = cloudSync.accountEmail {
+                        Label(email, systemImage: "checkmark.icloud.fill")
+                            .font(.footnote)
+                        Text("账号已连接。当前版本先完成账号与会话接入；记录合并、图片上传和实时同步将在下一阶段接入。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button("退出云端账号", role: .destructive) {
+                            Task { await cloudSync.signOut() }
+                        }
+                        .disabled(cloudSync.isLoading)
+                    } else {
+                        TextField("邮箱地址", text: $cloudSync.emailInput)
+                            .textContentType(.emailAddress)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button(cloudSync.hasPendingCode ? "重新发送验证码" : "发送邮箱验证码") {
+                            Task { await cloudSync.sendVerificationCode() }
+                        }
+                        .disabled(cloudSync.isLoading)
+                        if cloudSync.hasPendingCode {
+                            TextField("输入邮箱收到的验证码", text: $cloudSync.verificationCode)
+                                .keyboardType(.numberPad)
+                            Button("验证并连接账号") {
+                                Task { await cloudSync.verifyCode() }
+                            }
+                            .disabled(cloudSync.isLoading || cloudSync.verificationCode.isEmpty)
+                        }
+                    }
+                    if cloudSync.isLoading { ProgressView() }
+                    if let message = cloudSync.message {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if let error = cloudSync.errorMessage {
+                        Text(error).font(.footnote).foregroundStyle(.red)
+                    }
+                    Text("云端登录不会覆盖或删除本机存档。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("隐私") {
                     Toggle("启动时解锁", isOn: $lockEnabled)
                     Text(StudioAuth.available() ? "使用 Face ID 或设备密码" : "设备未设置密码，暂时无法启用")
@@ -573,7 +616,8 @@ struct StudioSettingsView: View {
             }
         }
         .preferredColorScheme(preferredScheme)
-        .onAppear { refresh() }\n        .task { await cloudSync.restoreSession() }
+        .onAppear { refresh() }
+        .task { await cloudSync.restoreSession() }\n        .task { await cloudSync.restoreSession() }
         .sheet(isPresented: $showTags) {
             StudioTagsView().environmentObject(store)
         }
