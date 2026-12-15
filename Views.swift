@@ -413,7 +413,6 @@ struct PageContent: View {
                         .font(.system(size: 30, weight: .bold)).foregroundStyle(ink(1.0))
                 }
             }
-            Text("•").font(.title2).foregroundStyle(ink(0.45))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20).padding(.bottom, 22)
@@ -1462,17 +1461,6 @@ struct NAVIView: View {
                 Text("NAVI")
                     .font(.system(size: naviTitleSize, weight: .bold)).foregroundStyle(Color.ink(0.9))
                 Spacer()
-                Button {
-                    Haptics.tap()
-                    showTags = true
-                } label: {
-                    Image(systemName: "tag")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.ink(0.7))
-                        .frame(width: 34, height: 32)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("按标签浏览")
                 sortControl
             }
             .padding(.horizontal, 20)
@@ -1516,17 +1504,39 @@ struct NAVIView: View {
     }
 
     private var sortControl: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 3) {
             dateBtn
             favBtn
+            tagBrowseBtn
         }
         .padding(3)
         .background(Color.ink(0.08), in: Capsule())
+        .animation(.spring(response: 0.38, dampingFraction: 0.78), value: sortMode)
+        .animation(.spring(response: 0.38, dampingFraction: 0.78), value: showTags)
     }
 
-    // 日期：选中时再点一次切换 降序 / 升序
+    // 三个入口共用同一枚液态玻璃选中态，使用 matched geometry 平滑移动。
+    @Namespace private var naviControlPill
+
+    private func controlLabel(_ title: String, selected: Bool) -> some View {
+        Text(title)
+            .font(.system(size: chipFontSize, weight: .semibold))
+            .foregroundStyle(selected ? Color.ink(0.95) : Color.ink(0.5))
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(Color.clear)
+                        .glassCapsule()
+                        .matchedGeometryEffect(id: "naviControlPill", in: naviControlPill)
+                }
+            }
+            .contentShape(Capsule())
+    }
+
+    // 日期：选中时再点一次切换降序 / 升序
     private var dateBtn: some View {
-        let on = sortMode == .date
+        let on = sortMode == .date && !showTags
         return HStack(spacing: 3) {
             Text("日期")
                 .font(.system(size: chipFontSize, weight: .semibold))
@@ -1535,39 +1545,67 @@ struct NAVIView: View {
                     .font(.system(size: 9, weight: .bold))
             }
         }
-        .foregroundStyle(on ? Color.paper : Color.ink(0.5))
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .foregroundStyle(on ? Color.ink(0.95) : Color.ink(0.5))
+        .padding(.horizontal, 11).padding(.vertical, 8)
         .background {
-            if on { Capsule().fill(Color.ink(0.85)) }
+            if on {
+                Capsule().fill(Color.clear).glassCapsule()
+                    .matchedGeometryEffect(id: "naviControlPill", in: naviControlPill)
+            }
         }
         .contentShape(Capsule())
         .onTapGesture {
             Haptics.select()
-            withAnimation(.easeInOut(duration: 0.2)) {
-                if sortMode == .date {
-                    dateAscending.toggle()
-                } else {
-                    sortMode = .date
-                }
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                showTags = false
+                if sortMode == .date { dateAscending.toggle() } else { sortMode = .date }
             }
         }
         .accessibilityLabel("按日期排序")
     }
 
     private var favBtn: some View {
-        Text("收藏")
+        let on = sortMode == .favorites && !showTags
+        return Text("收藏")
             .font(.system(size: chipFontSize, weight: .semibold))
-            .foregroundStyle(sortMode == .favorites ? Color.paper : Color.ink(0.5))
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .foregroundStyle(on ? Color.ink(0.95) : Color.ink(0.5))
+            .padding(.horizontal, 11).padding(.vertical, 8)
             .background {
-                if sortMode == .favorites { Capsule().fill(Color.ink(0.85)) }
+                if on {
+                    Capsule().fill(Color.clear).glassCapsule()
+                        .matchedGeometryEffect(id: "naviControlPill", in: naviControlPill)
+                }
             }
             .contentShape(Capsule())
             .onTapGesture {
                 Haptics.select()
-                withAnimation(.easeInOut(duration: 0.2)) { sortMode = .favorites }
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                    showTags = false
+                    sortMode = .favorites
+                }
             }
             .accessibilityLabel("只看收藏")
+    }
+
+    private var tagBrowseBtn: some View {
+        Text("标签")
+            .font(.system(size: chipFontSize, weight: .semibold))
+            .foregroundStyle(showTags ? Color.ink(0.95) : Color.ink(0.5))
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .background {
+                if showTags {
+                    Capsule().fill(Color.clear).glassCapsule()
+                        .matchedGeometryEffect(id: "naviControlPill", in: naviControlPill)
+                }
+            }
+            .contentShape(Capsule())
+            .onTapGesture {
+                Haptics.tap()
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                    showTags = true
+                }
+            }
+            .accessibilityLabel("按标签浏览")
     }
 }
 

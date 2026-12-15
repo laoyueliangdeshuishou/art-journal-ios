@@ -264,28 +264,34 @@ struct MainView: View {
         }
         .padding(4)
         .frame(width: 270, height: 48)
-        .glassCapsule()
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.6))
+        .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
         .padding(.bottom, max(safeBottom, 20) + 2)
     }
 
     private var settingsTabBtn: some View {
         Button {
             Haptics.tap()
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
                 showSettings = true
             }
         } label: {
             Text("O-O")
                 .font(.system(size: 11, weight: .bold, design: .rounded))
                 .tracking(2)
-                .foregroundStyle(Color.ink(0.72))
+                .foregroundStyle(showSettings ? Color.ink(0.95) : Color.ink(0.45))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Capsule())
+                .background {
+                    if showSettings {
+                        Capsule().fill(Color.clear).glassCapsule()
+                            .matchedGeometryEffect(id: "tabPill", in: pill)
+                    }
+                }
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // 独立的小尺寸交互式液态玻璃，不再只依赖外层导航栏材质。
-        .glassCapsule()
         .accessibilityLabel("O-O")
         .accessibilityHint("打开设置")
     }
@@ -294,12 +300,11 @@ struct MainView: View {
         Text(label)
             .font(.system(size: 11, weight: .bold, design: .rounded))
             .tracking(2)
-            .foregroundStyle(tab == idx ? Color.ink(0.95) : Color.ink(0.45))
+            .foregroundStyle(tab == idx && !showSettings ? Color.ink(0.95) : Color.ink(0.45))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
-                if tab == idx {
-                    Capsule()
-                        .fill(Color.ink(0.18))
+                if tab == idx && !showSettings {
+                    Capsule().fill(Color.clear).glassCapsule()
                         .matchedGeometryEffect(id: "tabPill", in: pill)
                 }
             }
@@ -307,12 +312,15 @@ struct MainView: View {
             .onTapGesture {
                 guard tab != idx else { return }
                 Haptics.tap()
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) { tab = idx }
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+                    showSettings = false
+                    tab = idx
+                }
             }
             .accessibilityElement()
             .accessibilityLabel(label)
             .accessibilityAddTraits(.isButton)
-            .accessibilityValue(tab == idx ? "已选中" : "")
+            .accessibilityValue(tab == idx && !showSettings ? "已选中" : "")
             .accessibilityHint(tab == idx ? "" : "轻点切换标签")
     }
 }
