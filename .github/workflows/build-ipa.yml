@@ -187,6 +187,13 @@ jobs:
             exit 1
           fi
 
+          # 再检查最终 IPA 内的 plist，而不只检查 Xcode 中间产物。
+          unzip -p ArtJournal.ipa "Payload/${APP_NAME}.app/Info.plist" > packaged-Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundleAlternateIcons:AppIconTwo:CFBundleIconFiles:0" packaged-Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundleAlternateIcons:AppIconTwo:CFBundleIconName" packaged-Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName" packaged-Info.plist
+          echo "已验证最终 IPA 中的备用图标 metadata。"
+
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
           BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
           echo "APP_VERSION_LABEL=$VERSION ($BUILD)" >> "$GITHUB_ENV"

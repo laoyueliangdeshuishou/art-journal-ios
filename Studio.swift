@@ -399,6 +399,7 @@ struct StudioSettingsView: View {
 
     @AppStorage("studio.logo.selected") private var selectedLogoID = "logo-one"
     @State private var logoNotice: String? = nil
+    @State private var logoSwitching = false
 
     private func logoImage(for id: String) -> UIImage? {
         switch id {
@@ -419,10 +420,43 @@ struct StudioSettingsView: View {
         }
     }
 
+    private var actualAppIconName: String {
+        UIApplication.shared.alternateIconName ?? "主图标"
+    }
+
+    private func switchAppIcon(to id: String, title: String) {
+        let iconName: String? = id == "logo-two" ? "AppIconTwo" : nil
+
+        guard UIApplication.shared.supportsAlternateIcons else {
+            logoNotice = "此安装包未启用备用图标（supportsAlternateIcons=false）。请检查 IPA 和签名安装过程。"
+            return
+        }
+
+        if UIApplication.shared.alternateIconName == iconName {
+            selectedLogoID = id
+            logoNotice = "系统当前已使用\(title)。"
+            return
+        }
+
+        logoSwitching = true
+        logoNotice = "正在请求 iOS 切换桌面图标…"
+        UIApplication.shared.setAlternateIconName(iconName) { error in
+            DispatchQueue.main.async {
+                logoSwitching = false
+                if let error {
+                    let nsError = error as NSError
+                    logoNotice = "切换失败（\(nsError.domain)，代码 \(nsError.code)）：\(nsError.localizedDescription)。系统当前图标：\(actualAppIconName)"
+                } else {
+                    selectedLogoID = id
+                    logoNotice = "iOS 已确认切换成功：\(title)。如果桌面仍未更新，请返回主屏幕或重启 SpringBoard 后再检查。"
+                }
+            }
+        }
+    }
+
     @ViewBuilder private func logoChoice(_ id: String, title: String) -> some View {
         Button {
-            selectedLogoID = id
-            logoNotice = "已选择\(title)，桌面图标正在切换。"
+            switchAppIcon(to: id, title: title)
         } label: {
             VStack(spacing: 6) {
                 ZStack(alignment: .topTrailing) {
@@ -442,6 +476,7 @@ struct StudioSettingsView: View {
                         in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
+        .disabled(logoSwitching)
     }
 
     var body: some View {
@@ -531,13 +566,18 @@ struct StudioSettingsView: View {
                             Text("当前应用图标").font(.headline)
                             Text(selectedLogoID == "logo-one" ? "第一款" : "第二款")
                                 .font(.caption).foregroundStyle(.secondary)
+                            Text("iOS 实际图标：\(actualAppIconName)")
+                                .font(.caption2).foregroundStyle(.secondary)
+                            Text("备用图标支持：\(UIApplication.shared.supportsAlternateIcons ? "是" : "否")")
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                         logoChoice("logo-one", title: "第一款")
                         logoChoice("logo-two", title: "第二款")
                     }
-                    if let logoNotice { Text(logoNotice).font(.footnote).foregroundStyle(.secondary) }
+                    if logoSwitching { ProgressView("正在切换桌面图标…") }
+                    if let logoNotice { Text(logoNotice).font(.footnote).foregroundStyle(logoNotice.contains("失败") || logoNotice.contains("未启用") ? Color.red : Color.secondary) }
                 }
 
                 Section("NAVI") {
@@ -680,6 +720,11 @@ struct StudioSettingsView: View {
         }
         .sheet(isPresented: $showTagBrowser) {
             TagsBrowserView().environmentObject(store)
+        }
+        .onAppear {
+            guard UIApplication.shared.supportsAlternateIcons else { return }
+            selectedLogoID = UIApplication.shared.alternateIconName == "AppIconTwo" ? "logo-two" : "logo-one"
+            logoNotice = "已读取 iOS 当前图标状态。"
         }
     }
 
