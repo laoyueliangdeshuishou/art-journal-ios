@@ -109,11 +109,11 @@ final class CloudSyncManager: ObservableObject {
                     throw NSError(
                         domain: "ArtJournalCloud",
                         code: 10,
-                        userInfo: [NSLocalizedDescriptionKey: "本机图片文件缺失：\\(name)。为避免云端备份不完整，已停止上传。"]
+                        userInfo: [NSLocalizedDescriptionKey: "本机图片文件缺失：\(name)。为避免云端备份不完整，已停止上传。"]
                     )
                 }
                 try await client.storage.from("journal-images").upload(
-                    path: "\\(session.user.id.uuidString)/\\(name)",
+                    path: "\(session.user.id.uuidString)/\(name)",
                     file: fileURL,
                     options: FileOptions(contentType: "image/jpeg", upsert: true)
                 )
@@ -128,7 +128,7 @@ final class CloudSyncManager: ObservableObject {
                 .upsert(row, onConflict: "user_id")
                 .execute()
 
-            message = "云端备份完成：\\(snapshot.savedPages.count) 个已保存作品，\\(imageNames.count) 张图片。"
+            message = "云端备份完成：\(snapshot.savedPages.count) 个已保存作品，\(imageNames.count) 张图片。"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -153,7 +153,7 @@ final class CloudSyncManager: ObservableObject {
             // Download all referenced images first. A failed download never replaces the local JSON.
             let imageNames = store.cloudImageNames(in: row.payload)
             for name in imageNames {
-                let path = "\\(session.user.id.uuidString)/\\(name)"
+                let path = "\(session.user.id.uuidString)/\(name)"
                 let data = try await client.storage.from("journal-images").download(path: path)
                 try data.write(to: store.cloudImageURL(named: name), options: .atomic)
             }
