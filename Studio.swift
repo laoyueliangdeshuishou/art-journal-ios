@@ -368,9 +368,20 @@ struct StudioTagsView: View {
 struct StudioSettingsView: View {
     @EnvironmentObject var store: JournalStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var systemScheme
     @AppStorage("studio.lock.enabled") private var lockEnabled = false
     @AppStorage("studio.appearance") private var appearance = "dark"
-    @AppStorage("studio.systemTextColor") private var systemTextColor = "FFFFFF"
+    @AppStorage("studio.systemTextColor") private var systemTextColor = "AUTO"
+
+    private var preferredScheme: ColorScheme? {
+        switch appearance { case "light": return .light; case "system": return nil; default: return .dark }
+    }
+    private var effectiveSystemTextColor: Color {
+        if systemTextColor == "AUTO" {
+            switch appearance { case "light": return .black; case "system": return systemScheme == .light ? .black : .white; default: return .white }
+        }
+        return Color(hex: systemTextColor)
+    }
     @AppStorage("studio.navi.background") private var naviShowsBackground = true
     @AppStorage("studio.export.aspect") private var exportAspect = "free"
     @AppStorage("studio.export.watermark") private var watermarkOn = false
@@ -393,7 +404,7 @@ struct StudioSettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     ColorPicker("系统界面文字颜色", selection: Binding(
-                        get: { Color(hex: systemTextColor) },
+                        get: { effectiveSystemTextColor },
                         set: { systemTextColor = $0.hexRGB }
                     ), supportsOpacity: false)
                 }
@@ -508,8 +519,8 @@ struct StudioSettingsView: View {
                     }
                 }
             }
-            .tint(Color(hex: systemTextColor))
-            .foregroundStyle(Color(hex: systemTextColor))
+            .tint(effectiveSystemTextColor)
+            .foregroundStyle(effectiveSystemTextColor)
             .navigationTitle("设置")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -517,6 +528,7 @@ struct StudioSettingsView: View {
                 }
             }
         }
+        .preferredColorScheme(preferredScheme)
         .onAppear { refresh() }
         .sheet(isPresented: $showTags) {
             StudioTagsView().environmentObject(store)

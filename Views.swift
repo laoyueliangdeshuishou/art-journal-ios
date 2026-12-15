@@ -281,6 +281,7 @@ struct PageContent: View {
     @State private var hoverEntry: UUID? = nil
     @State private var hoverEnd = false
     @Environment(\.pageLight) private var pageLight
+    private var pageTextColor: Color { page.textColorHex == "AUTO" ? (pageLight ? .black : .white) : Color(hex: page.textColorHex) }
 
     /// 作品页的文字颜色：浅色页用黑，深色页用白；导出永远深色
     private func ink(_ alpha: Double) -> Color {
@@ -407,23 +408,21 @@ struct PageContent: View {
             Color.clear.frame(height: topInset)
             if editing {
                 HStack {
-                    Text("输入文字颜色").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    ColorPicker("选择颜色", selection: Binding(
-                        get: { Color(hex: page.textColorHex) },
-                        set: { page.textColorHex = $0.hexRGB }
-                    ), supportsOpacity: false)
-                    .labelsHidden()
+                    ColorPicker(selection: Binding(get: { pageTextColor }, set: { page.textColorHex = $0.hexRGB }), supportsOpacity: false) {
+                        Image(systemName: "paintpalette").font(.system(size: 14, weight: .medium))
+                    }
+                    .accessibilityLabel("文字颜色")
                 }
-                .padding(.bottom, 8)
+                .padding(.bottom, 6)
             }
             Group {
                 if editing {
                     TextField("标题", text: $page.title, axis: .vertical)
-                        .font(.system(size: 30, weight: .bold)).foregroundStyle(Color(hex: page.textColorHex)).tint(Color(hex: page.textColorHex))
+                        .font(.system(size: 30, weight: .bold)).foregroundStyle(pageTextColor).tint(pageTextColor)
                 } else {
                     Text(page.title)
-                        .font(.system(size: 30, weight: .bold)).foregroundStyle(Color(hex: page.textColorHex))
+                        .font(.system(size: 30, weight: .bold)).foregroundStyle(pageTextColor)
                 }
             }
         }
@@ -438,12 +437,12 @@ struct PageContent: View {
                 TextField("引言", text: $page.openingQuote, axis: .vertical)
                     .font(page.quoteFont)
                     .multilineTextAlignment(page.quoteTextAlignment)
-                    .foregroundStyle(Color(hex: page.textColorHex)).tint(Color(hex: page.textColorHex))
+                    .foregroundStyle(pageTextColor).tint(pageTextColor)
             } else {
                 Text(page.openingQuote)
                     .font(page.quoteFont)
                     .multilineTextAlignment(page.quoteTextAlignment)
-                    .foregroundStyle(Color(hex: page.textColorHex))
+                    .foregroundStyle(pageTextColor)
             }
         }
         .frame(maxWidth: .infinity, alignment: page.quoteFrameAlignment)
@@ -907,38 +906,23 @@ struct IHORView: View {
                     dismissKeyboard()
                     store.saveToNavi(id: curID)
                     toast("已保存到 NAVI ✓")
-                } label: {
-                    Text("保存到NAVI")
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Color.ink(0.9), in: Capsule())
-                        .foregroundStyle(Color.paper)
-                }
+                } label: { circleIcon("bookmark.fill", tint: Color.ink(0.95)) }
+                .buttonStyle(.plain)
                 .accessibilityLabel("保存到 NAVI")
 
                 Button {
                     Haptics.tap()
                     dismissKeyboard()
                     withAnimation(.easeInOut(duration: 0.2)) { editing = false }
-                } label: {
-                    Text("退出编辑")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .foregroundStyle(Color(red: 1.0, green: 0.4, blue: 0.4))
-                }
+                } label: { circleIcon("checkmark", tint: Color.ink(0.95)) }
+                .buttonStyle(.plain)
                 .accessibilityLabel("退出编辑")
             } else {
                 Button {
                     Haptics.tap()
                     withAnimation(.easeInOut(duration: 0.2)) { editing = true }
-                } label: {
-                    Text("编辑")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .foregroundStyle(Color.ink(0.95))
-                }
+                } label: { circleIcon("pencil", tint: Color.ink(0.95)) }
+                .buttonStyle(.plain)
                 .accessibilityLabel("进入编辑")
             }
         }
@@ -1072,6 +1056,8 @@ struct EntryBlock: View {
     @State private var cropName: String? = nil
     @State private var hoverImageEnd = false
     @FocusState private var quoteFocused: Bool
+
+    private var pageTextColor: Color { page.textColorHex == "AUTO" ? (pageLight ? .black : .white) : Color(hex: page.textColorHex) }
 
     private func ink(_ alpha: Double) -> Color {
         pageLight ? Color.black.opacity(alpha) : Color.white.opacity(alpha)
@@ -1274,9 +1260,9 @@ struct EntryBlock: View {
                 Group {
                     if editing {
                         TextField("O_O", text: field(\.category))
-                            .multilineTextAlignment(.center).foregroundStyle(Color(hex: page.textColorHex)).tint(Color(hex: page.textColorHex))
+                            .multilineTextAlignment(.center).foregroundStyle(pageTextColor).tint(pageTextColor)
                     } else {
-                        Text(e.category).foregroundStyle(Color(hex: page.textColorHex))
+                        Text(e.category).foregroundStyle(pageTextColor)
                     }
                 }
                 .font(.system(size: 14, weight: .light))
@@ -1291,12 +1277,12 @@ struct EntryBlock: View {
                             .focused($quoteFocused)
                             .font(page.quoteFont)
                             .multilineTextAlignment(page.quoteTextAlignment)
-                            .foregroundStyle(Color(hex: page.textColorHex)).tint(Color(hex: page.textColorHex))
+                            .foregroundStyle(pageTextColor).tint(pageTextColor)
                     } else {
                         Text(e.quote)
                             .font(page.quoteFont)
                             .multilineTextAlignment(page.quoteTextAlignment)
-                            .foregroundStyle(Color(hex: page.textColorHex))
+                            .foregroundStyle(pageTextColor)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: page.quoteFrameAlignment)
@@ -2279,25 +2265,15 @@ struct PageDetailView: View {
                         Haptics.tap()
                         dismissKeyboard()
                         withAnimation(.easeInOut(duration: 0.2)) { editing = false }
-                    } label: {
-                        Text("退出编辑")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .foregroundStyle(Color(red: 1.0, green: 0.4, blue: 0.4))
-                    }
+                    } label: { circleIcon("checkmark", dim: true) }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("退出编辑")
                 } else {
                     Button {
                         Haptics.tap()
                         withAnimation(.easeInOut(duration: 0.2)) { editing = true }
-                    } label: {
-                        Text("编辑")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .foregroundStyle(Color.ink(0.95))
-                    }
+                    } label: { circleIcon("pencil", dim: true) }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("进入编辑")
                 }
             }

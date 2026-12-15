@@ -175,7 +175,7 @@ struct JournalPage: Identifiable, Codable {
     var entries: [ArtworkEntry] = []
     var savedAt: Date = Date()
     var isFavorited: Bool = false
-    var textColorHex: String = "FFFFFF"
+    var textColorHex: String = "AUTO"
 
     // 排版与遮罩设置（旧数据缺失时用默认值）
     var overlayOpacity: Double = 1.0
@@ -213,7 +213,7 @@ struct JournalPage: Identifiable, Codable {
         entries = try c.decodeIfPresent([ArtworkEntry].self, forKey: .entries) ?? []
         savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
         isFavorited = try c.decodeIfPresent(Bool.self, forKey: .isFavorited) ?? false
-        textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "FFFFFF"
+        textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "AUTO"
         overlayOpacity = try c.decodeIfPresent(Double.self, forKey: .overlayOpacity) ?? 1.0
         maskTop = try c.decodeIfPresent(Double.self, forKey: .maskTop) ?? 1.0
         maskBottom = try c.decodeIfPresent(Double.self, forKey: .maskBottom) ?? 1.0
