@@ -423,7 +423,7 @@ final class JournalStore: ObservableObject {
 
     func restoreCloudSnapshot(_ snapshot: PersistedStore) throws {
         let backupURL = folder.appendingPathComponent(
-            "journal-data-before-cloud-restore-\\(Int(Date().timeIntervalSince1970)).json"
+            "journal-data-before-cloud-restore-\(Int(Date().timeIntervalSince1970)).json"
         )
         if FileManager.default.fileExists(atPath: dataURL.path) {
             try FileManager.default.copyItem(at: dataURL, to: backupURL)
