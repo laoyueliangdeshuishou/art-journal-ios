@@ -112,9 +112,10 @@ final class CloudSyncManager: ObservableObject {
                         userInfo: [NSLocalizedDescriptionKey: "本机图片文件缺失：\(name)。为避免云端备份不完整，已停止上传。"]
                     )
                 }
+                let fileData = try Data(contentsOf: fileURL)
                 try await client.storage.from("journal-images").upload(
                     path: "\(session.user.id.uuidString.lowercased())/\(name)",
-                    file: fileURL,
+                    file: fileData,
                     options: FileOptions(contentType: "image/jpeg", upsert: true)
                 )
             }
