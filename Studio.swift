@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import LocalAuthentication
+import PhotosUI
 
 // MARK: - 统计
 
@@ -395,6 +396,62 @@ struct StudioSettingsView: View {
     @State private var toast: String? = nil
     @State private var confirmCloudRestore = false
 
+    @AppStorage("studio.logo.selected") private var selectedLogoID = "logo-one"
+    @AppStorage("studio.logo.customFiles") private var customLogoFilesJSON = "[]"
+    @State private var logoPickerItem: PhotosPickerItem? = nil
+    @State private var customLogoFiles: [String] = []
+    @State private var logoNotice: String? = nil
+    private var customLogoDirectory: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CustomLogos", isDirectory: true) }
+    private func logoImage(for id: String) -> UIImage? {
+        if id == "logo-one" { return UIImage(named: "LogoOne") }
+        if id == "logo-two" { return UIImage(named: "LogoTwo") }
+        guard id.hasPrefix("custom-") else { return nil }
+        return UIImage(contentsOfFile: customLogoDirectory.appendingPathComponent(String(id.dropFirst(7))).path)
+    }
+    private func loadCustomLogoFiles() {
+        customLogoFiles = (try? JSONDecoder().decode([String].self, from: Data(customLogoFilesJSON.utf8))) ?? []
+    }
+    private func importCustomLogo(_ item: PhotosPickerItem) {
+        Task {
+            guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.9) else {
+                await MainActor.run { logoNotice = "无法读取这张图片，请重新选择。" }; return
+            }
+            do {
+                try FileManager.default.createDirectory(at: customLogoDirectory, withIntermediateDirectories: true)
+                let filename = UUID().uuidString.lowercased() + ".jpg"
+                try jpeg.write(to: customLogoDirectory.appendingPathComponent(filename), options: .atomic)
+                await MainActor.run {
+                    let id = "custom-" + filename
+                    customLogoFiles.append(id)
+                    customLogoFilesJSON = (try? String(data: JSONEncoder().encode(customLogoFiles), encoding: .utf8)) ?? "[]"
+                    selectedLogoID = id; logoNotice = "已添加并启用这款 Logo。"; logoPickerItem = nil
+                }
+            } catch { await MainActor.run { logoNotice = "保存失败：" + error.localizedDescription } }
+        }
+    }
+    private func deleteCustomLogo(_ id: String) {
+        guard id.hasPrefix("custom-") else { return }
+        try? FileManager.default.removeItem(at: customLogoDirectory.appendingPathComponent(String(id.dropFirst(7))))
+        customLogoFiles.removeAll { $0 == id }
+        customLogoFilesJSON = (try? String(data: JSONEncoder().encode(customLogoFiles), encoding: .utf8)) ?? "[]"
+        if selectedLogoID == id { selectedLogoID = "logo-one" }
+    }
+    @ViewBuilder private func logoChoice(_ id: String, title: String) -> some View {
+        Button { selectedLogoID = id; logoNotice = "已切换 Logo。" } label: {
+            VStack(spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    if let image = logoImage(for: id) {
+                        Image(uiImage: image).resizable().scaledToFill().frame(maxWidth: .infinity).frame(height: 88).clipped().clipShape(RoundedRectangle(cornerRadius: 12))
+                    } else { RoundedRectangle(cornerRadius: 12).fill(.secondary.opacity(0.15)).frame(height: 88) }
+                    if selectedLogoID == id { Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(.green).padding(5) }
+                }
+                Text(title).font(.caption).foregroundStyle(.primary).lineLimit(1)
+            }.padding(5).background(selectedLogoID == id ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 14))
+        }.buttonStyle(.plain).contextMenu {
+            if id.hasPrefix("custom-") { Button("删除这款 Logo", role: .destructive) { deleteCustomLogo(id) } }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -409,6 +466,28 @@ struct StudioSettingsView: View {
                         get: { effectiveSystemTextColor },
                         set: { systemTextColor = $0.hexRGB }
                     ), supportsOpacity: false)
+                }
+
+
+                Section("应用 Logo") {
+                    HStack(spacing: 12) {
+                        if let image = logoImage(for: selectedLogoID) {
+                            Image(uiImage: image).resizable().scaledToFill().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("当前使用").font(.headline)
+                            Text(selectedLogoID == "logo-one" ? "默认款 · 第一张" : selectedLogoID == "logo-two" ? "第二张" : "自定义 Logo").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                        logoChoice("logo-one", title: "默认款")
+                        logoChoice("logo-two", title: "第二款")
+                        ForEach(customLogoFiles, id: \.self) { id in logoChoice(id, title: "自定义") }
+                    }
+                    PhotosPicker(selection: $logoPickerItem, matching: .images) { Label("单张添加 Logo", systemImage: "photo") }
+                    .onChange(of: logoPickerItem) { _, item in if let item { importCustomLogo(item) } }
+                    if let logoNotice { Text(logoNotice).font(.footnote).foregroundStyle(.secondary) }
+                    Text("默认使用第一张。每次只能从相册添加一张；自定义图片保存在本机。长按自定义 Logo 可删除。").font(.footnote).foregroundStyle(.secondary)
                 }
 
                 Section("NAVI") {
@@ -595,7 +674,7 @@ struct StudioSettingsView: View {
             }
         }
         .preferredColorScheme(preferredScheme)
-        .onAppear { refresh() }
+        .onAppear { refresh(); loadCustomLogoFiles() }
         .task { await cloudSync.restoreSession(); cloudSync.startAutoSync(for: store) }
         .onChange(of: cloudSync.accountEmail) { _, email in
             if email != nil { cloudSync.startAutoSync(for: store) }
