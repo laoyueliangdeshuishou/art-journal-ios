@@ -2,7 +2,9 @@ name: build-ipa
 on:
   push:
     branches: [main, feature/cloud-auth-foundation]
-  pull_request:\n    branches: [main]\n  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
