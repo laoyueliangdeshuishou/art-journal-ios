@@ -164,6 +164,10 @@ jobs:
             echo "::error::AppIcon 未写入应用 Info.plist"
             exit 1
           }
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundleAlternateIcons:AppIconTwo:CFBundleIconFiles:0" "$APP/Info.plist" >/dev/null || {
+            echo "::error::备用图标 AppIconTwo 未写入应用 Info.plist；请检查备用图标编译设置和资源目录"
+            exit 1
+          }
           plutil -replace CFBundleExecutable -string "$APP_NAME" "$APP/Info.plist"
           plutil -replace CFBundleIdentifier -string "com.artjournal.app" "$APP/Info.plist"
           plutil -replace CFBundleName -string "$APP_NAME" "$APP/Info.plist"

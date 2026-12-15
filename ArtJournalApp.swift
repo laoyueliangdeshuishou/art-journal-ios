@@ -124,6 +124,7 @@ struct MainView: View {
     @AppStorage("studio.lock.enabled") private var lockEnabled = false
     @AppStorage("studio.appearance") private var appearance = "dark"
     @AppStorage("studio.logo.selected") private var selectedLogoID = "logo-one"
+    @State private var appIconSwitchError: String? = nil
     @Namespace private var pill
 
     /// 深色 / 浅色 / 跟随系统
@@ -199,6 +200,14 @@ struct MainView: View {
         .onChange(of: selectedLogoID) { _, id in
             syncAlternateAppIcon(for: id)
         }
+        .alert("无法切换应用图标", isPresented: Binding(
+            get: { appIconSwitchError != nil },
+            set: { if !$0 { appIconSwitchError = nil } }
+        )) {
+            Button("确定", role: .cancel) { appIconSwitchError = nil }
+        } message: {
+            Text(appIconSwitchError ?? "请稍后重试。")
+        }
         .onChange(of: tab) { _, t in
             if t == 1 { store.uiHidden = false }
         }
@@ -221,13 +230,29 @@ struct MainView: View {
     }
 
     private func syncAlternateAppIcon(for logoID: String) {
-        // 自定义 Logo 只用于应用内显示；保留最近一次选择的预置桌面图标。
-        guard logoID == "logo-one" || logoID == "logo-two",
-              UIApplication.shared.supportsAlternateIcons else { return }
-        let iconName: String? = logoID == "logo-two" ? "AppIconTwo" : nil
+        let iconName: String?
+        switch logoID {
+        case "logo-one":
+            iconName = nil
+        case "logo-two":
+            iconName = "AppIconTwo"
+        default:
+            appIconSwitchError = "当前图标选项无效，请重新选择第一款或第二款。"
+            return
+        }
+
+        guard UIApplication.shared.supportsAlternateIcons else {
+            appIconSwitchError = "当前安装包未启用备用应用图标，请重新安装最新构建。"
+            return
+        }
         guard UIApplication.shared.alternateIconName != iconName else { return }
+
         UIApplication.shared.setAlternateIconName(iconName) { error in
-            if let error { print("切换应用图标失败：\(error.localizedDescription)") }
+            DispatchQueue.main.async {
+                if let error {
+                    appIconSwitchError = "切换失败：\(error.localizedDescription)"
+                }
+            }
         }
     }
 
