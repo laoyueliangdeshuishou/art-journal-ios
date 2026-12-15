@@ -317,7 +317,34 @@ final class CloudSyncManager: ObservableObject {
                 .eq("user_id", value: session.user.id.uuidString)
                 .single()
                 .execute()
-            let row = try JSONDecoder().decode(CloudSnapshotRow.self, from: response.data)
+            let cloudDecoder = JSONDecoder()
+            cloudDecoder.dateDecodingStrategy = .custom { decoder in
+                let value = try decoder.singleValueContainer()
+                if let seconds = try? value.decode(Double.self) {
+                    return Date(timeIntervalSinceReferenceDate: seconds)
+                }
+                let raw = try value.decode(String.self)
+
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let date = iso.date(from: raw) { return date }
+                iso.formatOptions = [.withInternetDateTime]
+                if let date = iso.date(from: raw) { return date }
+
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS"
+                if let date = formatter.date(from: raw) { return date }
+                formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+                if let date = formatter.date(from: raw) { return date }
+
+                throw DecodingError.dataCorruptedError(
+                    in: value,
+                    debugDescription: "无法解析云端日期：\(raw)"
+                )
+            }
+            let row = try cloudDecoder.decode(CloudSnapshotRow.self, from: response.data)
 
             // Download all referenced images first. A failed download never replaces the local JSON.
             let imageNames = store.cloudImageNames(in: row.payload)
