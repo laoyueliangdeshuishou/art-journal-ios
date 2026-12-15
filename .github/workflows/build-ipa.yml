@@ -53,13 +53,12 @@ jobs:
       - name: Install XcodeGen and SVG renderer
         run: brew install xcodegen librsvg
 
-      - name: Generate App Icon asset
+      - name: Generate primary App Icon asset
         run: |
-          mkdir -p Assets.xcassets/AppIcon.appiconset Assets.xcassets/AppIconTwo.appiconset
-          rsvg-convert --width 1024 --height 1024 AppIcon.svg \
-            --output Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          # 第二款图标直接作为唯一主图标编译，不再生成备用图标。
           rsvg-convert --width 1024 --height 1024 AppIconTwo.svg \
-            --output Assets.xcassets/AppIconTwo.appiconset/AppIconTwo.png
+            --output Assets.xcassets/AppIcon.appiconset/AppIcon.png
           cat > Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
           {
             "images": [
@@ -76,14 +75,7 @@ jobs:
             }
           }
           JSON
-          cat > Assets.xcassets/AppIconTwo.appiconset/Contents.json <<'JSON'
-          {
-            "images": [{"filename":"AppIconTwo.png","idiom":"universal","platform":"ios","size":"1024x1024"}],
-            "info": {"author":"xcode","version":1}
-          }
-          JSON
           test -s Assets.xcassets/AppIcon.appiconset/AppIcon.png
-          test -s Assets.xcassets/AppIconTwo.appiconset/AppIconTwo.png
 
       - name: Generate Logo Gallery assets
         run: |
@@ -160,14 +152,14 @@ jobs:
           fi
 
           test -s "$APP/Assets.car" || { echo "::error::Assets.car 缺失，资源目录未编译"; exit 1; }
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon" "$APP/Info.plist" >/dev/null || {
-            echo "::error::AppIcon 未写入应用 Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles:0" "$APP/Info.plist" >/dev/null || {
+            echo "::error::正式主图标 AppIcon 未写入应用 Info.plist"
             exit 1
           }
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundleAlternateIcons:AppIconTwo:CFBundleIconFiles:0" "$APP/Info.plist" >/dev/null || {
-            echo "::error::备用图标 AppIconTwo 未写入应用 Info.plist；请检查备用图标编译设置和资源目录"
+          if /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundleAlternateIcons" "$APP/Info.plist" >/dev/null 2>&1; then
+            echo "::error::应用仍包含备用图标配置；本版本必须只使用唯一主图标"
             exit 1
-          }
+          fi
           plutil -replace CFBundleExecutable -string "$APP_NAME" "$APP/Info.plist"
           plutil -replace CFBundleIdentifier -string "com.artjournal.app" "$APP/Info.plist"
           plutil -replace CFBundleName -string "$APP_NAME" "$APP/Info.plist"
@@ -189,10 +181,12 @@ jobs:
 
           # 再检查最终 IPA 内的 plist，而不只检查 Xcode 中间产物。
           unzip -p ArtJournal.ipa "Payload/${APP_NAME}.app/Info.plist" > packaged-Info.plist
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundleAlternateIcons:AppIconTwo:CFBundleIconFiles:0" packaged-Info.plist
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundleAlternateIcons:AppIconTwo:CFBundleIconName" packaged-Info.plist
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName" packaged-Info.plist
-          echo "已验证最终 IPA 中的备用图标 metadata。"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles:0" packaged-Info.plist
+          if /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundleAlternateIcons" packaged-Info.plist >/dev/null 2>&1; then
+            echo "::error::最终 IPA 仍包含备用图标配置"
+            exit 1
+          fi
+          echo "已验证最终 IPA 只包含正式主图标 metadata；主图标由 AppIconTwo.svg 生成。"
 
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
           BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")

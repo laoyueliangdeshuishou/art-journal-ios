@@ -30,15 +30,6 @@
 			<array><string>AppIcon</string></array>
 			<key>UIPrerenderedIcon</key><false/>
 		</dict>
-		<key>CFBundleAlternateIcons</key>
-		<dict>
-			<key>AppIconTwo</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array><string>AppIconTwo</string></array>
-				<key>UIPrerenderedIcon</key><false/>
-			</dict>
-		</dict>
 	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>
