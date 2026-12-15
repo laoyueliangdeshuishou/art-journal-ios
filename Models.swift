@@ -100,6 +100,29 @@ extension View {
 // MARK: - Adaptive colors（浅色模式下自动反相）
 
 extension Color {
+    init(hex: String) {
+        let raw = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var value: UInt64 = 0
+        Scanner(string: raw).scanHexInt64(&value)
+        let r, g, b: Double
+        if raw.count == 6 {
+            r = Double((value >> 16) & 0xFF) / 255
+            g = Double((value >> 8) & 0xFF) / 255
+            b = Double(value & 0xFF) / 255
+        } else {
+            r = 1; g = 1; b = 1
+        }
+        self.init(red: r, green: g, blue: b)
+    }
+
+    var hexRGB: String {
+        let c = UIColor(self).cgColor.components ?? [1, 1, 1]
+        let r = Int((c.count > 0 ? c[0] : 1) * 255)
+        let g = Int((c.count > 1 ? c[1] : 1) * 255)
+        let b = Int((c.count > 2 ? c[2] : 1) * 255)
+        return String(format: "%02X%02X%02X", r, g, b)
+    }
+
     /// 正文颜色：深色模式是白色，浅色模式是黑色，alpha 由调用方给。
     static func ink(_ alpha: Double) -> Color {
         Color(UIColor { trait in
@@ -152,6 +175,7 @@ struct JournalPage: Identifiable, Codable {
     var entries: [ArtworkEntry] = []
     var savedAt: Date = Date()
     var isFavorited: Bool = false
+    var textColorHex: String = "FFFFFF"
 
     // 排版与遮罩设置（旧数据缺失时用默认值）
     var overlayOpacity: Double = 1.0
@@ -175,7 +199,7 @@ struct JournalPage: Identifiable, Codable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case id, backgroundImageName, title, openingQuote, entries, savedAt, isFavorited
+        case id, backgroundImageName, title, openingQuote, entries, savedAt, isFavorited, textColorHex
         case overlayOpacity, maskTop, maskBottom, quoteFontKey, quoteSize, quoteAlignment, savedCopyOf, tags
         case bgScale, bgOffsetX, bgOffsetY
     }
@@ -189,6 +213,7 @@ struct JournalPage: Identifiable, Codable {
         entries = try c.decodeIfPresent([ArtworkEntry].self, forKey: .entries) ?? []
         savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
         isFavorited = try c.decodeIfPresent(Bool.self, forKey: .isFavorited) ?? false
+        textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex) ?? "FFFFFF"
         overlayOpacity = try c.decodeIfPresent(Double.self, forKey: .overlayOpacity) ?? 1.0
         maskTop = try c.decodeIfPresent(Double.self, forKey: .maskTop) ?? 1.0
         maskBottom = try c.decodeIfPresent(Double.self, forKey: .maskBottom) ?? 1.0

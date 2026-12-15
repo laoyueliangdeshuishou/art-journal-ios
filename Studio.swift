@@ -370,6 +370,7 @@ struct StudioSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("studio.lock.enabled") private var lockEnabled = false
     @AppStorage("studio.appearance") private var appearance = "dark"
+    @AppStorage("studio.systemTextColor") private var systemTextColor = "FFFFFF"
     @AppStorage("studio.navi.background") private var naviShowsBackground = true
     @AppStorage("studio.export.aspect") private var exportAspect = "free"
     @AppStorage("studio.export.watermark") private var watermarkOn = false
@@ -391,6 +392,10 @@ struct StudioSettingsView: View {
                         Text("跟随系统").tag("system")
                     }
                     .pickerStyle(.segmented)
+                    ColorPicker("系统界面文字颜色", selection: Binding(
+                        get: { Color(hex: systemTextColor) },
+                        set: { systemTextColor = $0.hexRGB }
+                    ), supportsOpacity: false)
                 }
 
                 Section("NAVI") {
@@ -503,6 +508,8 @@ struct StudioSettingsView: View {
                     }
                 }
             }
+            .tint(Color(hex: systemTextColor))
+            .foregroundStyle(Color(hex: systemTextColor))
             .navigationTitle("设置")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

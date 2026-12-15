@@ -257,23 +257,33 @@ struct MainView: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 0) {
-            tabBtn("IHOR", 0)
-            tabBtn("NAVI", 1)
-            settingsTabBtn
+        GeometryReader { geo in
+            let segmentWidth = (geo.size.width - 8) / 3
+            let selectedIndex = showSettings ? 2 : tab
+            ZStack(alignment: .leading) {
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
+                Capsule().fill(Color.clear).glassCapsule()
+                    .frame(width: segmentWidth, height: 40)
+                    .offset(x: CGFloat(selectedIndex) * segmentWidth)
+                    .animation(.spring(response: 0.46, dampingFraction: 0.78), value: selectedIndex)
+                HStack(spacing: 0) {
+                    tabBtn("IHOR", 0)
+                    tabBtn("NAVI", 1)
+                    settingsTabBtn
+                }
+                .padding(4)
+            }
+            .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
         }
-        .padding(4)
         .frame(width: 270, height: 48)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.6))
-        .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
         .padding(.bottom, max(safeBottom, 20) + 2)
     }
 
     private var settingsTabBtn: some View {
         Button {
             Haptics.tap()
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+            withAnimation(.spring(response: 0.46, dampingFraction: 0.78)) {
                 showSettings = true
             }
         } label: {
@@ -283,12 +293,6 @@ struct MainView: View {
                 .foregroundStyle(showSettings ? Color.ink(0.95) : Color.ink(0.45))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Capsule())
-                .background {
-                    if showSettings {
-                        Capsule().fill(Color.clear).glassCapsule()
-                            .matchedGeometryEffect(id: "tabPill", in: pill)
-                    }
-                }
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -302,17 +306,11 @@ struct MainView: View {
             .tracking(2)
             .foregroundStyle(tab == idx && !showSettings ? Color.ink(0.95) : Color.ink(0.45))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                if tab == idx && !showSettings {
-                    Capsule().fill(Color.clear).glassCapsule()
-                        .matchedGeometryEffect(id: "tabPill", in: pill)
-                }
-            }
             .contentShape(Capsule())
             .onTapGesture {
-                guard tab != idx else { return }
+                guard tab != idx || showSettings else { return }
                 Haptics.tap()
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
+                withAnimation(.spring(response: 0.46, dampingFraction: 0.78)) {
                     showSettings = false
                     tab = idx
                 }

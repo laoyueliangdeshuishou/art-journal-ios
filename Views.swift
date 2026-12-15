@@ -106,6 +106,8 @@ struct FixedImageStrip: View {
     let stripHeight: CGFloat
     let containerWidth: CGFloat
     var onCrop: ((String) -> Void)? = nil
+    var onMove: ((String, String) -> Void)? = nil
+    var onMoveToEnd: ((String) -> Bool)? = nil
     @State private var fullscreen: FullscreenImage? = nil
 
     private func tileW(total: Int) -> CGFloat {
@@ -140,7 +142,13 @@ struct FixedImageStrip: View {
                 Haptics.tap()
                 onCrop(name)
             }
-            .accessibilityHint(onCrop != nil ? "长按调整显示区域" : "轻点查看大图")
+            .draggable(onMove == nil ? "" : name)
+            .dropDestination(for: String.self) { items, _ in
+                guard let source = items.first, source != name, names.contains(source) else { return false }
+                onMove?(source, name)
+                return true
+            }
+            .accessibilityHint(onCrop != nil ? "长按调整显示区域；编辑时可拖动排序" : "轻点查看大图")
     }
 
     var body: some View {
@@ -154,6 +162,13 @@ struct FixedImageStrip: View {
                         Spacer(minLength: 0)
                     }
                     .frame(width: containerWidth, height: stripHeight, alignment: .leading)
+                }
+                if onMoveToEnd != nil {
+                    Color.clear.frame(height: 10)
+                        .dropDestination(for: String.self) { items, _ in
+                            guard let source = items.first else { return false }
+                            return onMoveToEnd?(source) ?? false
+                        }
                 }
             }
             .frame(width: containerWidth, alignment: .leading)
@@ -310,20 +325,6 @@ struct PageContent: View {
                         }
                     }
                     .id(entry.id)
-                    .overlay(alignment: .topTrailing) {
-                        if editing {
-                            Image(systemName: "line.3.horizontal")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(ink(0.5))
-                                .padding(.horizontal, 8).padding(.vertical, 5)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .padding(.trailing, 20).padding(.top, 18)
-                                .draggable(entry.id.uuidString) {
-                                    Text("拖动中").font(.caption2)
-                                }
-                                .accessibilityLabel("拖动这条排序")
-                        }
-                    }
                     .overlay(alignment: .top) {
                         if editing && hoverEntry == entry.id {
                             Capsule()
@@ -404,13 +405,25 @@ struct PageContent: View {
     private var titleSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Color.clear.frame(height: topInset)
+            if editing {
+                HStack {
+                    Text("输入文字颜色").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    ColorPicker("选择颜色", selection: Binding(
+                        get: { Color(hex: page.textColorHex) },
+                        set: { page.textColorHex = $0.hexRGB }
+                    ), supportsOpacity: false)
+                    .labelsHidden()
+                }
+                .padding(.bottom, 8)
+            }
             Group {
                 if editing {
                     TextField("标题", text: $page.title, axis: .vertical)
-                        .font(.system(size: 30, weight: .bold)).foregroundStyle(ink(1.0)).tint(ink(0.9))
+                        .font(.system(size: 30, weight: .bold)).foregroundStyle(Color(hex: page.textColorHex)).tint(Color(hex: page.textColorHex))
                 } else {
                     Text(page.title)
-                        .font(.system(size: 30, weight: .bold)).foregroundStyle(ink(1.0))
+                        .font(.system(size: 30, weight: .bold)).foregroundStyle(Color(hex: page.textColorHex))
                 }
             }
         }
@@ -425,12 +438,12 @@ struct PageContent: View {
                 TextField("引言", text: $page.openingQuote, axis: .vertical)
                     .font(page.quoteFont)
                     .multilineTextAlignment(page.quoteTextAlignment)
-                    .foregroundStyle(ink(0.85)).tint(ink(0.9))
+                    .foregroundStyle(Color(hex: page.textColorHex)).tint(Color(hex: page.textColorHex))
             } else {
                 Text(page.openingQuote)
                     .font(page.quoteFont)
                     .multilineTextAlignment(page.quoteTextAlignment)
-                    .foregroundStyle(ink(0.85))
+                    .foregroundStyle(Color(hex: page.textColorHex))
             }
         }
         .frame(maxWidth: .infinity, alignment: page.quoteFrameAlignment)
@@ -1248,7 +1261,9 @@ struct EntryBlock: View {
                 names: e.imageNames,
                 stripHeight: 160,
                 containerWidth: width,
-                onCrop: editing ? { name in cropName = name } : nil
+                onCrop: editing ? { name in cropName = name } : nil,
+                onMove: editing ? { source, target in moveImage(source, to: target) } : nil,
+                onMoveToEnd: editing ? { source in moveImageToEnd(source) } : nil
             )
 
             if editing {
@@ -1259,9 +1274,9 @@ struct EntryBlock: View {
                 Group {
                     if editing {
                         TextField("O_O", text: field(\.category))
-                            .multilineTextAlignment(.center).foregroundStyle(ink(0.6)).tint(ink(0.9))
+                            .multilineTextAlignment(.center).foregroundStyle(Color(hex: page.textColorHex)).tint(Color(hex: page.textColorHex))
                     } else {
-                        Text(e.category).foregroundStyle(ink(0.6))
+                        Text(e.category).foregroundStyle(Color(hex: page.textColorHex))
                     }
                 }
                 .font(.system(size: 14, weight: .light))
@@ -1276,12 +1291,12 @@ struct EntryBlock: View {
                             .focused($quoteFocused)
                             .font(page.quoteFont)
                             .multilineTextAlignment(page.quoteTextAlignment)
-                            .foregroundStyle(ink(0.85)).tint(ink(0.9))
+                            .foregroundStyle(Color(hex: page.textColorHex)).tint(Color(hex: page.textColorHex))
                     } else {
                         Text(e.quote)
                             .font(page.quoteFont)
                             .multilineTextAlignment(page.quoteTextAlignment)
-                            .foregroundStyle(ink(0.85))
+                            .foregroundStyle(Color(hex: page.textColorHex))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: page.quoteFrameAlignment)
