@@ -393,6 +393,7 @@ struct StudioSettingsView: View {
     @State private var showTags = false
     @State private var showTagBrowser = false
     @State private var toast: String? = nil
+    @State private var confirmCloudRestore = false
 
     var body: some View {
         NavigationStack {
@@ -511,9 +512,17 @@ struct StudioSettingsView: View {
                     if let email = cloudSync.accountEmail {
                         Label(email, systemImage: "checkmark.icloud.fill")
                             .font(.footnote)
-                        Text("账号已连接。当前版本先完成账号与会话接入；记录合并、图片上传和实时同步将在下一阶段接入。")
+                        Text("可备份完整作品、草稿、回收站和图片。恢复前会自动备份本机存档。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                        Button("立即备份本机到云端") {
+                            Task { await cloudSync.uploadLocalBackup(from: store) }
+                        }
+                        .disabled(cloudSync.isLoading)
+                        Button("从云端恢复到本机") {
+                            confirmCloudRestore = true
+                        }
+                        .disabled(cloudSync.isLoading)
                         Button("退出云端账号", role: .destructive) {
                             Task { await cloudSync.signOut() }
                         }
@@ -576,6 +585,14 @@ struct StudioSettingsView: View {
         .preferredColorScheme(preferredScheme)
         .onAppear { refresh() }
         .task { await cloudSync.restoreSession() }
+        .confirmationDialog("恢复云端存档将替换当前本机内容", isPresented: $confirmCloudRestore, titleVisibility: .visible) {
+            Button("确认恢复云端存档", role: .destructive) {
+                Task { await cloudSync.restoreCloudBackup(to: store) }
+            }
+            Button("取消", role: .cancel) { }
+        } message: {
+            Text("恢复前会自动保存本机 JSON 存档；云端图片会先下载完成，才会替换本机数据。")
+        }
         .sheet(isPresented: $showTags) {
             StudioTagsView().environmentObject(store)
         }
