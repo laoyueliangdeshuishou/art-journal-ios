@@ -76,6 +76,18 @@ jobs:
           JSON
           test -s Assets.xcassets/AppIcon.appiconset/AppIcon.png
 
+      - name: Generate Logo Gallery assets
+        run: |
+          mkdir -p Assets.xcassets/LogoOne.imageset Assets.xcassets/LogoTwo.imageset
+          rsvg-convert --width 1024 --height 1024 LogoOne.svg --output Assets.xcassets/LogoOne.imageset/logo.png
+          rsvg-convert --width 1024 --height 1024 LogoTwo.svg --output Assets.xcassets/LogoTwo.imageset/logo.png
+          cat > Assets.xcassets/LogoOne.imageset/Contents.json <<'JSON'
+          {"images":[{"filename":"logo.png","idiom":"universal"}],"info":{"author":"xcode","version":1}}
+          JSON
+          cat > Assets.xcassets/LogoTwo.imageset/Contents.json <<'JSON'
+          {"images":[{"filename":"logo.png","idiom":"universal"}],"info":{"author":"xcode","version":1}}
+          JSON
+
       - name: Generate Xcode project
         run: xcodegen generate
 
