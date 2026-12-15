@@ -397,4 +397,51 @@ final class JournalStore: ObservableObject {
             }
         }
     }
+
+    // MARK: Cloud backup bridge
+
+    func cloudSnapshot() -> PersistedStore {
+        PersistedStore(
+            draft: drafts.first ?? JournalPage(),
+            savedPages: saved,
+            history: Array(drafts.dropFirst()),
+            trash: trash
+        )
+    }
+
+    func cloudImageNames(in snapshot: PersistedStore) -> [String] {
+        var names = Set<String>()
+        let pages = [snapshot.draft] + (snapshot.history ?? []) + snapshot.savedPages
+        for page in pages { names.formUnion(page.allImageNames) }
+        for item in snapshot.trash ?? [] { names.formUnion(item.page.allImageNames) }
+        return names.sorted()
+    }
+
+    func cloudImageURL(named name: String) -> URL {
+        folder.appendingPathComponent(name)
+    }
+
+    func restoreCloudSnapshot(_ snapshot: PersistedStore) throws {
+        let backupURL = folder.appendingPathComponent(
+            "journal-data-before-cloud-restore-\\(Int(Date().timeIntervalSince1970)).json"
+        )
+        if FileManager.default.fileExists(atPath: dataURL.path) {
+            try FileManager.default.copyItem(at: dataURL, to: backupURL)
+        }
+
+        let data = try JSONEncoder().encode(snapshot)
+        try data.write(to: dataURL, options: .atomic)
+
+        loading = true
+        let allDrafts = [snapshot.draft] + (snapshot.history ?? [])
+        drafts = Array(allDrafts.prefix(3))
+        if drafts.isEmpty { drafts = [JournalPage()] }
+        saved = snapshot.savedPages
+        trash = snapshot.trash ?? []
+        currentID = drafts.first?.id
+        loading = false
+        cleanupOrphans()
+    }
+
+
 }
