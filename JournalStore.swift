@@ -374,8 +374,24 @@ final class JournalStore: ObservableObject {
         return names
     }
 
+    /// 云恢复前的 JSON 备份仍引用原来的图片文件。清理孤儿图片时也必须保护这些备份，
+    /// 否则用户虽然保留了旧 JSON，却可能无法完整恢复旧作品。
+    private func backupReferencedImageNames() -> Set<String> {
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        var names = Set<String>()
+        for url in files where url.lastPathComponent.hasPrefix("journal-data-before-cloud-restore-") && url.pathExtension.lowercased() == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let snapshot = try? JSONDecoder().decode(PersistedStore.self, from: data) else { continue }
+            let pages = [snapshot.draft] + (snapshot.history ?? []) + snapshot.savedPages
+            for page in pages { names.formUnion(page.allImageNames) }
+            for item in snapshot.trash ?? [] { names.formUnion(item.page.allImageNames) }
+        }
+        return names
+    }
+
     func cleanupOrphans() {
-        let used = referencedImageNames()
+        let used = referencedImageNames().union(backupReferencedImageNames())
         let dir = folder
         let cache = imageCache
         let tc = thumbCache

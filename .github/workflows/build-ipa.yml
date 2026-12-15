@@ -1,10 +1,16 @@
 name: build-ipa
 on:
+  # 功能分支只通过 PR 构建，避免 push + pull_request 对同一提交重复编译。
   push:
-    branches: [main, feature/cloud-auth-foundation]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
+
+# 同一 PR 有新提交时，取消尚未完成的旧构建，只保留最新版本。
+concurrency:
+  group: build-ipa-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
