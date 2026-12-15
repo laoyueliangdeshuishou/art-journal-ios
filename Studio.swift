@@ -512,9 +512,21 @@ struct StudioSettingsView: View {
                     if let email = cloudSync.accountEmail {
                         Label(email, systemImage: "checkmark.icloud.fill")
                             .font(.footnote)
-                        Text("可备份完整作品、草稿、回收站和图片。恢复前会自动备份本机存档。")
+                        Text("可备份完整作品、草稿、回收站和图片。首次备份或恢复后，可自动上传本机修改。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                        Toggle("自动云同步（本机修改自动上传）", isOn: Binding(
+                            get: { cloudSync.autoSyncEnabled },
+                            set: { enabled in
+                                if enabled { cloudSync.enableAutoSync(for: store) }
+                                else { cloudSync.disableAutoSync() }
+                            }
+                        ))
+                        if cloudSync.hasSyncConflict {
+                            Label("检测到其他设备更新，自动上传已暂停", systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
                         Button("立即备份本机到云端") {
                             Task { await cloudSync.uploadLocalBackup(from: store) }
                         }
@@ -584,7 +596,7 @@ struct StudioSettingsView: View {
         }
         .preferredColorScheme(preferredScheme)
         .onAppear { refresh() }
-        .task { await cloudSync.restoreSession() }
+        .task { await cloudSync.restoreSession(); cloudSync.startAutoSync(for: store) }
         .confirmationDialog("恢复云端存档将替换当前本机内容", isPresented: $confirmCloudRestore, titleVisibility: .visible) {
             Button("确认恢复云端存档", role: .destructive) {
                 Task { await cloudSync.restoreCloudBackup(to: store) }

@@ -1,8 +1,17 @@
 import SwiftUI
 import Supabase
+import Combine
+import Network
 
 private struct CloudSnapshotRow: Decodable {
     let payload: PersistedStore
+    let version: Int64
+    let device_id: String?
+}
+
+private struct CloudSnapshotMetaRow: Decodable {
+    let version: Int64
+    let device_id: String?
 }
 
 private struct CloudSnapshotWrite: Encodable {
@@ -22,8 +31,22 @@ final class CloudSyncManager: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var hasPendingCode = false
+    @Published private(set) var autoSyncEnabled = UserDefaults.standard.bool(forKey: "artjournal.cloud.auto-sync")
+    @Published private(set) var hasSyncConflict = false
 
     let client: SupabaseClient
+    private var storeObservation: AnyCancellable?
+    private var autoSyncTask: Task<Void, Never>?
+    private var pathMonitor: NWPathMonitor?
+    private var ignoreStoreChangesUntil = Date.distantPast
+    private weak var observedStore: JournalStore?
+    private let initializedKey = "artjournal.cloud.initialized"
+    private let pendingUploadKey = "artjournal.cloud.pending-upload"
+    private let lastVersionKey = "artjournal.cloud.last-version"
+
+    private var lastSyncedVersion: Int64 {
+        Int64(UserDefaults.standard.integer(forKey: lastVersionKey))
+    }
     private var pendingEmail = ""
     private let deviceID: String = {
         let key = "artjournal.cloud.device-id"
@@ -46,6 +69,128 @@ final class CloudSyncManager: ObservableObject {
             accountEmail = session.user.email
         } catch {
             accountEmail = nil
+            disableAutoSync()
+        }
+    }
+
+    /// 自动同步只有在用户明确完成首次备份或恢复后才允许启动。
+    func startAutoSync(for store: JournalStore) {
+        guard autoSyncEnabled, UserDefaults.standard.bool(forKey: initializedKey), accountEmail != nil else { return }
+        observeStore(store)
+        startNetworkMonitor()
+        Task { await checkRemoteVersion() }
+        if UserDefaults.standard.bool(forKey: pendingUploadKey) { scheduleAutoUpload(from: store) }
+    }
+
+    func enableAutoSync(for store: JournalStore) {
+        guard UserDefaults.standard.bool(forKey: initializedKey) else {
+            message = "请先完成一次本机备份或云端恢复，建立首次同步基准。"
+            return
+        }
+        guard accountEmail != nil else {
+            errorMessage = "请先登录云端账号。"
+            return
+        }
+        autoSyncEnabled = true
+        UserDefaults.standard.set(true, forKey: "artjournal.cloud.auto-sync")
+        observeStore(store)
+        startNetworkMonitor()
+        message = "自动云同步已开启。"
+    }
+
+    func disableAutoSync() {
+        autoSyncEnabled = false
+        UserDefaults.standard.set(false, forKey: "artjournal.cloud.auto-sync")
+        storeObservation = nil
+        autoSyncTask?.cancel()
+        autoSyncTask = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+    }
+
+    private func observeStore(_ store: JournalStore) {
+        observedStore = store
+        guard storeObservation == nil else { return }
+        storeObservation = store.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.autoSyncEnabled, Date() >= self.ignoreStoreChangesUntil else { return }
+                self.scheduleAutoUpload(from: store)
+            }
+        }
+    }
+
+    private func scheduleAutoUpload(from store: JournalStore) {
+        guard autoSyncEnabled, !hasSyncConflict else { return }
+        UserDefaults.standard.set(true, forKey: pendingUploadKey)
+        autoSyncTask?.cancel()
+        autoSyncTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            await self.performAutomaticUpload(from: store)
+        }
+    }
+
+    private func startNetworkMonitor() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.autoSyncEnabled else { return }
+                await self.checkRemoteVersion()
+                if UserDefaults.standard.bool(forKey: self.pendingUploadKey), let store = self.observedStore {
+                    self.scheduleAutoUpload(from: store)
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "artjournal.cloud.network"))
+    }
+
+    private func fetchCloudMeta(userID: UUID) async throws -> CloudSnapshotMetaRow? {
+        let response = try await client.from("journal_snapshots")
+            .select("version,device_id")
+            .eq("user_id", value: userID.uuidString)
+            .execute()
+        let rows = try JSONDecoder().decode([CloudSnapshotMetaRow].self, from: response.data)
+        return rows.first
+    }
+
+    private func checkRemoteVersion() async {
+        guard autoSyncEnabled else { return }
+        do {
+            let session = try await client.auth.session
+            guard let remote = try await fetchCloudMeta(userID: session.user.id) else { return }
+            if remote.version > lastSyncedVersion, remote.device_id != deviceID {
+                hasSyncConflict = true
+                message = "检测到其他设备有更新的云端存档。为防止覆盖，自动上传已暂停；请先检查并手动恢复云端版本。"
+            }
+        } catch {
+            if UserDefaults.standard.bool(forKey: pendingUploadKey) {
+                errorMessage = "云端检查暂不可用，待网络恢复后会重试。"
+            }
+        }
+    }
+
+    private func performAutomaticUpload(from store: JournalStore) async {
+        guard autoSyncEnabled, !isLoading, !hasSyncConflict else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let session = try await client.auth.session
+            if let remote = try await fetchCloudMeta(userID: session.user.id),
+               remote.version > lastSyncedVersion, remote.device_id != deviceID {
+                hasSyncConflict = true
+                message = "发现其他设备的新版本，已暂停自动上传，避免覆盖云端数据。"
+                return
+            }
+            try await uploadSnapshot(from: store, userID: session.user.id)
+            UserDefaults.standard.set(false, forKey: pendingUploadKey)
+            errorMessage = nil
+            message = "自动同步完成。"
+        } catch {
+            UserDefaults.standard.set(true, forKey: pendingUploadKey)
+            errorMessage = "自动同步暂未完成，已保留待同步状态：\(error.localizedDescription)"
         }
     }
 
@@ -96,42 +241,41 @@ final class CloudSyncManager: ObservableObject {
         errorMessage = nil
         message = nil
         defer { isLoading = false }
-
         do {
             let session = try await client.auth.session
-            let snapshot = store.cloudSnapshot()
-            let imageNames = store.cloudImageNames(in: snapshot)
-
-            // Upload every referenced image before publishing the JSON snapshot.
-            for name in imageNames {
-                let fileURL = store.cloudImageURL(named: name)
-                guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                    throw NSError(
-                        domain: "ArtJournalCloud",
-                        code: 10,
-                        userInfo: [NSLocalizedDescriptionKey: "本机图片文件缺失：\(name)。为避免云端备份不完整，已停止上传。"]
-                    )
-                }
-                let fileData = try Data(contentsOf: fileURL)
-                try await client.storage.from("journal-images").upload(
-                    path: "\(session.user.id.uuidString.lowercased())/\(name)",
-                    file: fileData,
-                    options: FileOptions(contentType: "image/jpeg", upsert: true)
-                )
-            }
-
-            let row = CloudSnapshotWrite(
-                user_id: session.user.id,
-                payload: snapshot,
-                device_id: deviceID
-            )
-            try await client.from("journal_snapshots")
-                .upsert(row, onConflict: "user_id")
-                .execute()
-
-            message = "云端备份完成：\(snapshot.savedPages.count) 个已保存作品，\(imageNames.count) 张图片。"
+            try await uploadSnapshot(from: store, userID: session.user.id)
+            UserDefaults.standard.set(true, forKey: initializedKey)
+            UserDefaults.standard.set(false, forKey: pendingUploadKey)
+            hasSyncConflict = false
+            enableAutoSync(for: store)
+            message = "首次云端备份完成，自动同步基准已建立。"
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func uploadSnapshot(from store: JournalStore, userID: UUID) async throws {
+        let snapshot = store.cloudSnapshot()
+        let imageNames = store.cloudImageNames(in: snapshot)
+        // 所有图片上传成功后才发布 JSON 快照，避免云端出现半份存档。
+        for name in imageNames {
+            let fileURL = store.cloudImageURL(named: name)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                throw NSError(domain: "ArtJournalCloud", code: 10,
+                    userInfo: [NSLocalizedDescriptionKey: "本机图片文件缺失：\(name)。为避免云端备份不完整，已停止上传。"])
+            }
+            let fileData = try Data(contentsOf: fileURL)
+            try await client.storage.from("journal-images").upload(
+                path: "\(userID.uuidString.lowercased())/\(name)",
+                file: fileData,
+                options: FileOptions(contentType: "image/jpeg", upsert: true)
+            )
+        }
+        let row = CloudSnapshotWrite(user_id: userID, payload: snapshot, device_id: deviceID)
+        try await client.from("journal_snapshots").upsert(row, onConflict: "user_id").execute()
+        let meta = try await fetchCloudMeta(userID: userID)
+        if let version = meta?.version {
+            UserDefaults.standard.set(Int(version), forKey: lastVersionKey)
         }
     }
 
@@ -145,7 +289,7 @@ final class CloudSyncManager: ObservableObject {
         do {
             let session = try await client.auth.session
             let response = try await client.from("journal_snapshots")
-                .select("payload")
+                .select("payload,version,device_id")
                 .eq("user_id", value: session.user.id.uuidString)
                 .single()
                 .execute()
@@ -160,7 +304,13 @@ final class CloudSyncManager: ObservableObject {
             }
 
             try store.restoreCloudSnapshot(row.payload)
-            message = "云端存档已恢复。本机旧存档已另行备份。"
+            UserDefaults.standard.set(Int(row.version), forKey: lastVersionKey)
+            UserDefaults.standard.set(true, forKey: initializedKey)
+            UserDefaults.standard.set(false, forKey: pendingUploadKey)
+            hasSyncConflict = false
+            ignoreStoreChangesUntil = Date().addingTimeInterval(3)
+            enableAutoSync(for: store)
+            message = "云端存档已恢复，自动同步基准已更新。本机旧存档已另行备份。"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -173,6 +323,7 @@ final class CloudSyncManager: ObservableObject {
         do {
             try await client.auth.signOut()
             accountEmail = nil
+            disableAutoSync()
             hasPendingCode = false
             verificationCode = ""
             message = "已退出云端账号。本机数据不会受到影响。"
