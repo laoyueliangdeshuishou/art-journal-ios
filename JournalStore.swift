@@ -374,8 +374,24 @@ final class JournalStore: ObservableObject {
         return names
     }
 
+    /// 云恢复前的 JSON 备份仍引用原来的图片文件。清理孤儿图片时也必须保护这些备份，
+    /// 否则用户虽然保留了旧 JSON，却可能无法完整恢复旧作品。
+    private func backupReferencedImageNames() -> Set<String> {
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        var names = Set<String>()
+        for url in files where url.lastPathComponent.hasPrefix("journal-data-before-cloud-restore-") && url.pathExtension.lowercased() == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let snapshot = try? JSONDecoder().decode(PersistedStore.self, from: data) else { continue }
+            let pages = [snapshot.draft] + (snapshot.history ?? []) + snapshot.savedPages
+            for page in pages { names.formUnion(page.allImageNames) }
+            for item in snapshot.trash ?? [] { names.formUnion(item.page.allImageNames) }
+        }
+        return names
+    }
+
     func cleanupOrphans() {
-        let used = referencedImageNames()
+        let used = referencedImageNames().union(backupReferencedImageNames())
         let dir = folder
         let cache = imageCache
         let tc = thumbCache
@@ -397,4 +413,51 @@ final class JournalStore: ObservableObject {
             }
         }
     }
+
+    // MARK: Cloud backup bridge
+
+    func cloudSnapshot() -> PersistedStore {
+        PersistedStore(
+            draft: drafts.first ?? JournalPage(),
+            savedPages: saved,
+            history: Array(drafts.dropFirst()),
+            trash: trash
+        )
+    }
+
+    func cloudImageNames(in snapshot: PersistedStore) -> [String] {
+        var names = Set<String>()
+        let pages = [snapshot.draft] + (snapshot.history ?? []) + snapshot.savedPages
+        for page in pages { names.formUnion(page.allImageNames) }
+        for item in snapshot.trash ?? [] { names.formUnion(item.page.allImageNames) }
+        return names.sorted()
+    }
+
+    func cloudImageURL(named name: String) -> URL {
+        folder.appendingPathComponent(name)
+    }
+
+    func restoreCloudSnapshot(_ snapshot: PersistedStore) throws {
+        let backupURL = folder.appendingPathComponent(
+            "journal-data-before-cloud-restore-\(UUID().uuidString).json"
+        )
+        if FileManager.default.fileExists(atPath: dataURL.path) {
+            try FileManager.default.copyItem(at: dataURL, to: backupURL)
+        }
+
+        let data = try JSONEncoder().encode(snapshot)
+        try data.write(to: dataURL, options: .atomic)
+
+        loading = true
+        let allDrafts = [snapshot.draft] + (snapshot.history ?? [])
+        drafts = Array(allDrafts.prefix(3))
+        if drafts.isEmpty { drafts = [JournalPage()] }
+        saved = snapshot.savedPages
+        trash = snapshot.trash ?? []
+        currentID = drafts.first?.id
+        loading = false
+        cleanupOrphans()
+    }
+
+
 }

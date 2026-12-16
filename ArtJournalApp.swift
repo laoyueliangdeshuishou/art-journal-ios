@@ -100,8 +100,13 @@ struct UndoGestureBridge: UIViewControllerRepresentable {
 @main
 struct ArtJournalApp: App {
     @StateObject private var store = JournalStore()
+    @StateObject private var cloudSync = CloudSyncManager()
     var body: some Scene {
-        WindowGroup { MainView().environmentObject(store) }
+        WindowGroup {
+            MainView()
+                .environmentObject(store)
+                .environmentObject(cloudSync)
+        }
     }
 }
 
@@ -188,7 +193,9 @@ struct MainView: View {
         .environment(\.pageLight, isLight)
         .background(WindowStyleSetter(style: windowStyle))
         .sheet(isPresented: $showSettings) {
-            StudioSettingsView().environmentObject(store).preferredColorScheme(preferredScheme).environment(\.pageLight, isLight)
+            StudioSettingsView().environmentObject(store)
+                .preferredColorScheme(appearance == "system" ? systemScheme : preferredScheme)
+                .environment(\.pageLight, isLight)
         }
         .onChange(of: tab) { _, t in
             if t == 1 { store.uiHidden = false }
@@ -287,16 +294,15 @@ struct MainView: View {
                 showSettings = true
             }
         } label: {
-            Text("O-O")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .tracking(2)
+            Image(systemName: "gearshape")
+                .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(showSettings ? Color.ink(0.95) : Color.ink(0.45))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityLabel("O-O")
+        .accessibilityLabel("设置")
         .accessibilityHint("打开设置")
     }
 

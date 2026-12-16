@@ -268,6 +268,28 @@ struct ZoomableImage: View {
     }
 }
 
+// MARK: - Fixed page text color control
+
+struct PageTextColorControl: View {
+    @Binding var page: JournalPage
+    @Environment(\.pageLight) private var pageLight
+    private var selectedColor: Color {
+        page.textColorHex == "AUTO" ? (pageLight ? .black : .white) : Color(hex: page.textColorHex)
+    }
+    var body: some View {
+        ColorPicker(selection: Binding(get: { selectedColor }, set: { page.textColorHex = $0.hexRGB }), supportsOpacity: false) {
+            Image(systemName: "paintpalette.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 42, height: 42)
+                .background(.ultraThinMaterial, in: Circle())
+                .foregroundStyle(Color.ink(0.95))
+        }
+        .labelsHidden()
+        .frame(width: 42, height: 42)
+        .accessibilityLabel("文字颜色")
+    }
+}
+
 // MARK: - PageContent (shared by IHOR, NAVI detail and export)
 
 struct PageContent: View {
@@ -406,16 +428,6 @@ struct PageContent: View {
     private var titleSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Color.clear.frame(height: topInset)
-            if editing {
-                HStack {
-                    Spacer()
-                    ColorPicker(selection: Binding(get: { pageTextColor }, set: { page.textColorHex = $0.hexRGB }), supportsOpacity: false) {
-                        Image(systemName: "paintpalette").font(.system(size: 14, weight: .medium))
-                    }
-                    .accessibilityLabel("文字颜色")
-                }
-                .padding(.bottom, 6)
-            }
             Group {
                 if editing {
                     TextField("标题", text: $page.title, axis: .vertical)
@@ -636,6 +648,7 @@ struct IHORView: View {
     @State private var showStyle = false
     @State private var showHiddenHint = false
     @State private var showBgAdjust = false
+    @State private var showLongImage = false
 
     private var pageLight: Bool {
         AppTheme.isLight(appearance: appearance, scheme: systemScheme)
@@ -803,6 +816,10 @@ struct IHORView: View {
             BackgroundAdjustSheet(page: currentPageBinding)
                 .environmentObject(store)
         }
+        .sheet(isPresented: $showLongImage) {
+            LongImageSheet(page: currentPageBinding.wrappedValue)
+                .environmentObject(store)
+        }
         .confirmationDialog("删除整个页面？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
                 dismissKeyboard()
@@ -870,17 +887,14 @@ struct IHORView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("隐藏界面")
 
-            // 保存到相册（与隐藏UI后的画面一致，不含时间）
+            // 导出长图：使用与 NAVI 相同的比例和署名水印设置
             Button {
+                Haptics.tap()
                 dismissKeyboard()
-                guard let p = store.drafts.first(where: { $0.id == curID }) else { return }
-                store.saveToAlbum(p, topFactor: 0.38) { ok in
-                    if ok { Haptics.success() }
-                    toast(ok ? "已保存到相册 ✓" : "保存失败，请允许添加照片权限")
-                }
-            } label: { circleIcon("square.and.arrow.down", weight: .medium) }
+                showLongImage = true
+            } label: { circleIcon("photo.on.rectangle", weight: .medium) }
             .buttonStyle(.plain)
-            .accessibilityLabel("保存到相册")
+            .accessibilityLabel("导出长图")
 
             // 删除整个页面
             Button {
@@ -901,6 +915,8 @@ struct IHORView: View {
             .accessibilityLabel("样式设置")
 
             if editing {
+                PageTextColorControl(page: currentPageBinding)
+
                 Button {
                     Haptics.success()
                     dismissKeyboard()
@@ -1339,7 +1355,6 @@ struct NAVIView: View {
     @State private var sortMode: NaviSortMode = .date
     @State private var dateAscending = false   // false = 降序（新→旧），true = 升序（旧→新）
     @State private var selectedPage: JournalPage? = nil
-    @State private var shareItem: ShareItem? = nil
     @State private var safeTop: CGFloat = 50
     @State private var searchText = ""
     @State private var tagFilter: String? = nil
@@ -1449,7 +1464,7 @@ struct NAVIView: View {
                         .frame(maxWidth: .infinity).padding(.top, 50)
                     } else {
                         ForEach(sortedPages) { page in
-                            PageCard(page: page, onTap: { dismissKeyboard(); selectedPage = page }, onShare: { sharePage(page) })
+                            PageCard(page: page, onTap: { dismissKeyboard(); selectedPage = page })
                         }
                     }
                     Color.clear.frame(height: 100)
@@ -1483,9 +1498,6 @@ struct NAVIView: View {
         .fullScreenCover(item: $selectedPage) { page in
             PageDetailView(pageID: page.id).environmentObject(store)
         }
-        .sheet(item: $shareItem) { item in
-            ActivityView(items: [item.image])
-        }
         .sheet(isPresented: $showTags) {
             TagsBrowserView(initialTag: tagFilter).environmentObject(store)
         }
@@ -1496,12 +1508,6 @@ struct NAVIView: View {
         if let t = tagFilter { return "「#\(t)」下还没有内容" }
         if sortMode == .favorites { return "还没有星标内容" }
         return "在 IHOR 创作后，点「保存到NAVI」"
-    }
-
-    private func sharePage(_ page: JournalPage) {
-        if let img = store.renderImage(page, topFactor: 0.36) {
-            shareItem = ShareItem(image: img)
-        }
     }
 
     private var sortControl: some View {
@@ -1616,7 +1622,6 @@ struct PageCard: View {
     @EnvironmentObject var store: JournalStore
     let page: JournalPage
     let onTap: () -> Void
-    var onShare: () -> Void = {}
     @AppStorage("studio.navi.background") private var naviShowsBackground = true
     @ScaledMetric(relativeTo: .headline) private var cardTitleSize: CGFloat = 15
     @ScaledMetric(relativeTo: .caption) private var cardQuoteSize: CGFloat = 11
@@ -1706,11 +1711,6 @@ struct PageCard: View {
             Haptics.success()
         } label: {
             Label("复制文字", systemImage: "doc.on.doc")
-        }
-        Button {
-            onShare()
-        } label: {
-            Label("分享这一页图片", systemImage: "square.and.arrow.up")
         }
         Button {
             showLongImage = true
@@ -1878,18 +1878,6 @@ struct PageCard: View {
                 .padding(.leading, 12)
             Spacer()
             Button {
-                Haptics.tap()
-                onShare()
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.ink(0.45))
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("分享")
-
-            Button {
                 Haptics.select()
                 store.toggleFavorite(id: page.id)
             } label: {
@@ -1955,8 +1943,6 @@ struct PageDetailView: View {
     @State private var showToast = false
     @State private var toastText = ""
     @State private var toastToken = 0
-    @State private var shareItem: ShareItem? = nil
-    @State private var pdfFile: ShareFile? = nil
     @State private var showStyle = false
     @State private var showHiddenHint = false
     @State private var showBgAdjust = false
@@ -2087,12 +2073,6 @@ struct PageDetailView: View {
         .ignoresSafeArea()
         .environment(\.pageLight, pageLight)
         .background(pageLight ? Color.white : Color.black)
-        .sheet(item: $shareItem) { item in
-            ActivityView(items: [item.image])
-        }
-        .sheet(item: $pdfFile) { file in
-            ActivityView(items: [file.url])
-        }
         .sheet(isPresented: $showStyle) {
             StyleSheet(page: pageBinding)
                 .environmentObject(store)
@@ -2207,42 +2187,6 @@ struct PageDetailView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("隐藏界面")
 
-                Button {
-                    dismissKeyboard()
-                    guard let p = page else { return }
-                    store.saveToAlbum(p, topFactor: 0.36) { ok in
-                        if ok { Haptics.success() }
-                        toast(ok ? "已保存到相册 ✓" : "保存失败，请允许添加照片权限")
-                    }
-                } label: { circleIcon("square.and.arrow.down") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("保存到相册")
-
-                Button {
-                    Haptics.tap()
-                    dismissKeyboard()
-                    guard let p = page, let img = store.renderImage(p, topFactor: 0.36) else {
-                        toast("生成分享图片失败")
-                        return
-                    }
-                    shareItem = ShareItem(image: img)
-                } label: { circleIcon("square.and.arrow.up") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("分享")
-
-                // 单页导出 PDF：只导出当前这一页
-                Button {
-                    Haptics.tap()
-                    dismissKeyboard()
-                    guard let p = page, let u = store.studioExportPagePDF(p) else {
-                        toast("导出 PDF 失败")
-                        return
-                    }
-                    pdfFile = ShareFile(url: u)
-                } label: { circleIcon("doc.richtext", dim: true) }
-                .buttonStyle(.plain)
-                .accessibilityLabel("导出这一页 PDF")
-
                 // 长图：3:4 / 9:16 / 自由，可加署名水印
                 Button {
                     Haptics.tap()
@@ -2261,6 +2205,8 @@ struct PageDetailView: View {
                 .accessibilityLabel("样式设置")
 
                 if editing {
+                    PageTextColorControl(page: pageBinding)
+
                     Button {
                         Haptics.tap()
                         dismissKeyboard()

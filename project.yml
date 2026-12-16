@@ -4,13 +4,22 @@ options:
   deploymentTarget:
     iOS: "17.0"
 
+packages:
+  Supabase:
+    url: https://github.com/supabase/supabase-swift.git
+    exactVersion: 2.55.8
+
 targets:
   ArtJournal:
     type: application
     platform: iOS
+    dependencies:
+      - package: Supabase
+        product: Supabase
     sources:
       - path: Assets.xcassets
       - path: ArtJournalApp.swift
+      - path: CloudSync.swift
       - path: Models.swift
       - path: JournalStore.swift
       - path: Views.swift

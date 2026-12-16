@@ -316,6 +316,8 @@ struct StudioTagsView: View {
     var body: some View {
         NavigationStack {
             List {
+
+
                 if tags.isEmpty {
                     Text("还没有标签，先在某个页面上添加")
                         .font(.footnote)
@@ -367,6 +369,7 @@ struct StudioTagsView: View {
 
 struct StudioSettingsView: View {
     @EnvironmentObject var store: JournalStore
+    @EnvironmentObject var cloudSync: CloudSyncManager
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var systemScheme
     @AppStorage("studio.lock.enabled") private var lockEnabled = false
@@ -375,6 +378,13 @@ struct StudioSettingsView: View {
 
     private var preferredScheme: ColorScheme? {
         switch appearance { case "light": return .light; case "system": return nil; default: return .dark }
+    }
+    private var resolvedSettingsScheme: ColorScheme {
+        switch appearance {
+        case "light": return .light
+        case "system": return systemScheme
+        default: return .dark
+        }
     }
     private var effectiveSystemTextColor: Color {
         if systemTextColor == "AUTO" {
@@ -392,10 +402,77 @@ struct StudioSettingsView: View {
     @State private var showTags = false
     @State private var showTagBrowser = false
     @State private var toast: String? = nil
+    @State private var confirmCloudRestore = false
+
 
     var body: some View {
         NavigationStack {
             List {
+                Section("云同步账号") {
+                    if let email = cloudSync.accountEmail {
+                        Label(email, systemImage: "checkmark.icloud.fill")
+                            .font(.footnote)
+                        Text("可备份完整作品、草稿、回收站和图片。首次备份或恢复后，可自动上传本机修改。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Toggle("自动云同步（本机修改自动上传）", isOn: Binding(
+                            get: { cloudSync.autoSyncEnabled },
+                            set: { enabled in
+                                if enabled { cloudSync.enableAutoSync(for: store) }
+                                else { cloudSync.disableAutoSync() }
+                            }
+                        ))
+                        .tint(.blue)
+                        if cloudSync.hasSyncConflict {
+                            Label("检测到其他设备更新，自动上传已暂停", systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+                        Button("立即备份本机到云端") {
+                            Task { await cloudSync.uploadLocalBackup(from: store) }
+                        }
+                        .disabled(cloudSync.isLoading)
+                        Button("从云端恢复到本机") {
+                            confirmCloudRestore = true
+                        }
+                        .disabled(cloudSync.isLoading)
+                        Button("退出云端账号", role: .destructive) {
+                            Task { await cloudSync.signOut() }
+                        }
+                        .disabled(cloudSync.isLoading)
+                    } else {
+                        TextField("邮箱地址", text: $cloudSync.emailInput)
+                            .textContentType(.emailAddress)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button(cloudSync.hasPendingCode ? "重新发送验证码" : "发送邮箱验证码") {
+                            Task { await cloudSync.sendVerificationCode() }
+                        }
+                        .disabled(cloudSync.isLoading)
+                        if cloudSync.hasPendingCode {
+                            TextField("输入邮箱收到的验证码", text: $cloudSync.verificationCode)
+                                .keyboardType(.numberPad)
+                            Button("验证并连接账号") {
+                                Task { await cloudSync.verifyCode() }
+                            }
+                            .disabled(cloudSync.isLoading || cloudSync.verificationCode.isEmpty)
+                        }
+                    }
+                    if cloudSync.isLoading {
+                        ProgressView()
+                    }
+                    if let message = cloudSync.message {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if let error = cloudSync.errorMessage {
+                        Text(error).font(.footnote).foregroundStyle(.red)
+                    }
+                    Text("云端登录不会覆盖或删除本机存档。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("外观") {
                     Picker("模式", selection: $appearance) {
                         Text("深色").tag("dark")
@@ -407,10 +484,12 @@ struct StudioSettingsView: View {
                         get: { effectiveSystemTextColor },
                         set: { systemTextColor = $0.hexRGB }
                     ), supportsOpacity: false)
+
                 }
 
                 Section("NAVI") {
                     Toggle("卡片显示背景图", isOn: $naviShowsBackground)
+                        .tint(.blue)
                 }
 
                 Section("关于") {
@@ -496,6 +575,7 @@ struct StudioSettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     Toggle("加上署名水印", isOn: $watermarkOn)
+                        .tint(.blue)
                     if watermarkOn {
                         TextField("署名，比如 @你的名字", text: $watermarkText)
                     }
@@ -506,8 +586,11 @@ struct StudioSettingsView: View {
                     Button("管理标签（\(store.allTags.count)）") { showTags = true }
                 }
 
+
+
                 Section("隐私") {
                     Toggle("启动时解锁", isOn: $lockEnabled)
+                        .tint(.blue)
                     Text(StudioAuth.available() ? "使用 Face ID 或设备密码" : "设备未设置密码，暂时无法启用")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -528,8 +611,20 @@ struct StudioSettingsView: View {
                 }
             }
         }
-        .preferredColorScheme(preferredScheme)
+        .preferredColorScheme(resolvedSettingsScheme)
         .onAppear { refresh() }
+        .task { await cloudSync.restoreSession(); cloudSync.startAutoSync(for: store) }
+        .onChange(of: cloudSync.accountEmail) { _, email in
+            if email != nil { cloudSync.startAutoSync(for: store) }
+        }
+        .confirmationDialog("恢复云端存档将替换当前本机内容", isPresented: $confirmCloudRestore, titleVisibility: .visible) {
+            Button("确认恢复云端存档", role: .destructive) {
+                Task { await cloudSync.restoreCloudBackup(to: store) }
+            }
+            Button("取消", role: .cancel) { }
+        } message: {
+            Text("恢复前会自动保存本机 JSON 存档；云端图片会先下载完成，才会替换本机数据。")
+        }
         .sheet(isPresented: $showTags) {
             StudioTagsView().environmentObject(store)
         }
