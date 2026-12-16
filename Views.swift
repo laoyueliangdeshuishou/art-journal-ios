@@ -285,6 +285,7 @@ struct PageTextColorControl: View {
                 .foregroundStyle(Color.ink(0.95))
         }
         .labelsHidden()
+        .frame(width: 42, height: 42)
         .accessibilityLabel("文字颜色")
     }
 }
@@ -756,13 +757,6 @@ struct IHORView: View {
                     .transition(.opacity)
             }
         }
-        .overlay(alignment: .top) {
-            if editing && !store.uiHidden {
-                PageTextColorControl(page: currentPageBinding)
-                    .padding(.top, safeTop + 8)
-                    .transition(.opacity)
-            }
-        }
         .overlay(alignment: .topLeading) {
             if editing && !store.uiHidden {
                 VStack(alignment: .leading, spacing: 8) {
@@ -921,6 +915,8 @@ struct IHORView: View {
             .accessibilityLabel("样式设置")
 
             if editing {
+                PageTextColorControl(page: currentPageBinding)
+
                 Button {
                     Haptics.success()
                     dismissKeyboard()
@@ -2043,13 +2039,6 @@ struct PageDetailView: View {
                         .transition(.opacity)
                 }
 
-                if editing && !hidden {
-                    PageTextColorControl(page: pageBinding)
-                        .frame(width: w)
-                        .padding(.top, safeTop + 8)
-                        .transition(.opacity)
-                }
-
                 if hidden && showHiddenHint {
                     Text("双击屏幕恢复界面")
                         .font(.caption.weight(.semibold))
@@ -2216,6 +2205,8 @@ struct PageDetailView: View {
                 .accessibilityLabel("样式设置")
 
                 if editing {
+                    PageTextColorControl(page: pageBinding)
+
                     Button {
                         Haptics.tap()
                         dismissKeyboard()
